@@ -5,7 +5,7 @@
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "build:engine": "pyinstaller kestrel_core.spec --distpath dist_backend",
+    "build:engine": "venv\\Scripts\\pyinstaller.exe kestrel_core.spec --distpath dist_backend --noconfirm",
     "build:frontend": "cd frontend && npm run build",
     "build:installer": "electron-builder --win",
     "dist": "npm run build:engine && npm run build:frontend && npm run build:installer"

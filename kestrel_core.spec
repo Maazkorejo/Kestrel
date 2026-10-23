@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
 import sys
+from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 
@@ -32,7 +33,60 @@ hidden_imports = [
     'openai',
     'httpx',
     'dotenv',
+    'urllib',
+    'urllib.request',
+    'urllib.parse',
+    'urllib.error',
+    'json',
+    'logging',
+    'asyncio',
+    'backend',
+    'backend.main',
+    'backend.models',
+    'backend.database',
+    'backend.analyzers',
+    'backend.analyzers.cyber_rules',
+    'backend.analyzers.docker_analyzer',
+    'backend.analyzers.orchestrator',
+    'backend.analyzers.python_ast',
+    'backend.analyzers.secrets',
+    'backend.api',
+    'backend.api.external',
+    'backend.api.external.ai',
+    'backend.api.external.intel',
+    'backend.api.external.oauth',
+    'backend.api.external.remediation',
+    'backend.api.external.threat_model',
+    'backend.api.internal',
+    'backend.api.internal.auth',
+    'backend.api.internal.cicd',
+    'backend.api.internal.extensions',
+    'backend.api.internal.git',
+    'backend.api.internal.sandbox',
+    'backend.api.internal.scanner',
+    'backend.api.internal.search',
+    'backend.api.internal.settings',
+    'backend.api.internal.terminal',
+    'backend.api.internal.workspace',
+    'backend.services',
+    'backend.services.ai_remediation',
+    'backend.services.auth_service',
+    'backend.services.batch_scanner',
+    'backend.services.cache_db',
+    'backend.services.cicd_service',
+    'backend.services.exploit_search',
+    'backend.services.git_service',
+    'backend.services.marketplace',
+    'backend.services.project_search',
+    'backend.services.sandbox_service',
+    'backend.services.sarif_exporter',
+    'backend.services.threat_intel',
+    'backend.services.threat_model_service',
+    'backend.services.workspace',
 ]
+
+hidden_imports += collect_submodules('backend')
+hidden_imports = sorted(list(set(hidden_imports)))
 
 a = Analysis(
     ['engine_runner.py'],

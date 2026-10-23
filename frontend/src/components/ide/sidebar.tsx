@@ -36,6 +36,9 @@ import {
   searchExtensions,
   installExtension,
   uninstallExtension,
+  CURATED_EXTENSIONS,
+  isExtensionInstalled,
+  normalizeExtensionKey,
   type ExtensionItem,
 } from '@/lib/api/internal';
 
@@ -90,17 +93,19 @@ export function PrimarySidebar({
   const [committed, setCommitted] = useState(false);
   const [filter, setFilter] = useState('All');
   const [extCategory, setExtCategory] = useState('Recommended');
-  const [extList, setExtList] = useState<ExtensionItem[]>([]);
+  const [extList, setExtList] = useState<ExtensionItem[]>(CURATED_EXTENSIONS);
   const [extLoading, setExtLoading] = useState(false);
   const [extSearch, setExtSearch] = useState('');
 
   useEffect(() => {
     if (view !== 'Extensions') return;
+    if (extCategory === 'Installed') return;
+
     let active = true;
     const timer = setTimeout(async () => {
       setExtLoading(true);
       try {
-        const catParam = extCategory === 'Recommended' || extCategory === 'Installed' ? '' : extCategory;
+        const catParam = extCategory === 'Recommended' ? '' : extCategory;
         const resp = await searchExtensions(extSearch, catParam);
         if (active && resp && Array.isArray(resp.results)) {
           setExtList(resp.results);
@@ -490,66 +495,165 @@ export function PrimarySidebar({
         </>
       )}
 
-      {view === 'Extensions' && (
-        <div className="p-3">
-          <Input
-            placeholder="Search extensions in Marketplace..."
-            aria-label="Search extensions in Marketplace"
-            value={extSearch}
-            onChange={e => setExtSearch(e.target.value)}
-          />
+      {view === 'Extensions' && (() => {
+        // Collect installed extensions with normalized metadata
+        const installedItems: ExtensionItem[] = (() => {
+          const list: ExtensionItem[] = [];
+          const seen = new Set<string>();
 
-          {/* Category filter pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto py-2.5 no-scrollbar">
-            {['Recommended', 'Security', 'Languages', 'Linters', 'Themes', 'Productivity', 'Installed'].map(cat => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setExtCategory(cat)}
-                className={cn(
-                  'px-2.5 py-1 text-[11px] rounded-full font-medium whitespace-nowrap transition-all',
-                  extCategory === cat
-                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                    : 'bg-[#18181b] text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                )}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
+          // 1. Match from CURATED_EXTENSIONS
+          for (const ext of CURATED_EXTENSIONS) {
+            if (isExtensionInstalled(ext, installed)) {
+              seen.add(ext.id.toLowerCase());
+              list.push({ ...ext, installed: true, source: 'curated' });
+            }
+          }
 
-          {/* Subheader status bar */}
-          <div className="flex items-center justify-between my-2 text-[11px] text-muted-foreground border-b border-border/40 pb-1.5">
-            <span className="font-mono uppercase tracking-wider text-[10px]">
-              {extCategory === 'Installed'
-                ? `INSTALLED (${extList.filter(e => installed.includes(e.name) || installed.includes(e.id)).length})`
-                : extSearch
-                ? `RESULTS (${extList.length})`
-                : `${extCategory.toUpperCase()} (${extList.length})`}
-            </span>
-            <span className="text-[10px] text-zinc-500 flex items-center gap-1">
-              <Globe size={11} className="text-emerald-500" />
-              Open VSX Registry
-            </span>
-          </div>
+          // 2. Match from extList (live search results installed in this session)
+          for (const ext of extList) {
+            if (!seen.has(ext.id.toLowerCase()) && isExtensionInstalled(ext, installed)) {
+              seen.add(ext.id.toLowerCase());
+              list.push({ ...ext, installed: true, source: ext.source || 'open-vsx' });
+            }
+          }
 
-          {extLoading && (
-            <div className="flex flex-col items-center justify-center py-8 text-muted-foreground text-xs gap-2">
-              <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
-              <span>Fetching extensions from Open VSX...</span>
+          // 3. Fallback for any installed prop items not matched above
+          for (const item of installed) {
+            const itemNorm = normalizeExtensionKey(item);
+            const matched = list.some(
+              r => normalizeExtensionKey(r.id) === itemNorm || normalizeExtensionKey(r.name) === itemNorm
+            );
+            if (!matched) {
+              list.push({
+                id: item.toLowerCase().replace(/\s+/g, '-'),
+                name: item,
+                author: 'Custom',
+                description: `Installed extension (${item})`,
+                version: '1.0.0',
+                downloads: '1',
+                rating: '5.0',
+                installed: true,
+                icon: item.slice(0, 2).toUpperCase(),
+                category: 'Installed',
+                source: 'curated',
+              });
+            }
+          }
+
+          return list;
+        })();
+
+        // Filter extensions based on current category and search
+        const visibleExtensions = (() => {
+          if (extCategory === 'Installed') {
+            const q = extSearch.trim().toLowerCase();
+            if (!q) return installedItems;
+            return installedItems.filter(
+              e =>
+                e.name.toLowerCase().includes(q) ||
+                e.id.toLowerCase().includes(q) ||
+                e.description.toLowerCase().includes(q) ||
+                e.author.toLowerCase().includes(q)
+            );
+          }
+          return extList;
+        })();
+
+        const isInstalledCategory = extCategory === 'Installed';
+        const hasQuery = Boolean(extSearch.trim());
+        const noInstalledMatches = isInstalledCategory && hasQuery && visibleExtensions.length === 0;
+
+        return (
+          <div className="p-3">
+            <Input
+              placeholder={
+                isInstalledCategory
+                  ? 'Filter installed extensions...'
+                  : 'Search extensions in Marketplace...'
+              }
+              aria-label="Search extensions in Marketplace"
+              value={extSearch}
+              onChange={e => setExtSearch(e.target.value)}
+            />
+
+            {/* Category filter pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto py-2.5 no-scrollbar">
+              {['Recommended', 'Security', 'Languages', 'Linters', 'Themes', 'Productivity', 'Installed'].map(cat => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setExtCategory(cat)}
+                  className={cn(
+                    'px-2.5 py-1 text-[11px] rounded-full font-medium whitespace-nowrap transition-all cursor-pointer',
+                    extCategory === cat
+                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                      : 'bg-[#18181b] text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+                  )}
+                >
+                  {cat}
+                </button>
+              ))}
             </div>
-          )}
 
-          {!extLoading &&
-            extList
-              .filter(e => {
-                if (extCategory === 'Installed') {
-                  return installed.includes(e.name) || installed.includes(e.id);
-                }
-                return true;
-              })
-              .map(e => {
-                const isInstalled = installed.includes(e.name) || installed.includes(e.id);
+            {/* Subheader status bar */}
+            <div className="flex items-center justify-between my-2 text-[11px] text-muted-foreground border-b border-border/40 pb-1.5">
+              <span className="font-mono uppercase tracking-wider text-[10px]">
+                {isInstalledCategory
+                  ? `INSTALLED (${visibleExtensions.length})`
+                  : hasQuery
+                  ? `RESULTS (${visibleExtensions.length})`
+                  : `${extCategory.toUpperCase()} (${visibleExtensions.length})`}
+              </span>
+              <span className="text-[10px] text-zinc-500 flex items-center gap-1">
+                <Globe size={11} className="text-emerald-500" />
+                Open VSX Registry
+              </span>
+            </div>
+
+            {extLoading && (
+              <div className="flex flex-col items-center justify-center py-8 text-muted-foreground text-xs gap-2">
+                <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
+                <span>Fetching extensions from Open VSX...</span>
+              </div>
+            )}
+
+            {/* Empty state when searching within Installed and 0 match: provides 1-click button to search Marketplace */}
+            {!extLoading && noInstalledMatches && (
+              <div className="py-8 text-center text-xs text-muted-foreground space-y-3">
+                <Package className="w-8 h-8 mx-auto mb-1 text-zinc-600" />
+                <p className="font-medium text-zinc-300">
+                  No installed extensions match &apos;{extSearch}&apos;
+                </p>
+                <p className="text-[11px] text-zinc-500">
+                  Looking for a new extension? Search the complete marketplace registry.
+                </p>
+                <Button
+                  size="sm"
+                  className="h-8 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs shadow-sm cursor-pointer mx-auto"
+                  onClick={() => setExtCategory('Recommended')}
+                >
+                  <Search size={13} className="mr-1.5" />
+                  Search &apos;{extSearch}&apos; in Marketplace
+                </Button>
+              </div>
+            )}
+
+            {/* Standard empty state for other categories */}
+            {!extLoading && !noInstalledMatches && visibleExtensions.length === 0 && (
+              <div className="py-8 text-center text-xs text-muted-foreground">
+                <Package className="w-8 h-8 mx-auto mb-2 text-zinc-600" />
+                <p>No extensions found.</p>
+                <p className="text-[10px] text-zinc-500 mt-1">
+                  Try searching for python, rust, docker, theme, or security.
+                </p>
+              </div>
+            )}
+
+            {/* Extension items list */}
+            {!extLoading &&
+              !noInstalledMatches &&
+              visibleExtensions.map(e => {
+                const isInstalled = isExtensionInstalled(e, installed);
                 return (
                   <div className="extension-entry" key={e.id || e.name}>
                     <span className="extension-glyph flex items-center justify-center font-bold text-xs bg-zinc-800/80 rounded border border-zinc-700/50">
@@ -558,7 +662,18 @@ export function PrimarySidebar({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
                         <span className="font-medium text-xs truncate">{e.name}</span>
-                        <span className="text-[10px] font-mono text-zinc-500">{e.version}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {e.source === 'curated' || !e.source ? (
+                            <span className="px-1.5 py-0.5 text-[9px] font-mono rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                              Curated
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 text-[9px] font-mono rounded bg-blue-500/10 text-blue-400 border border-blue-500/30">
+                              Open VSX
+                            </span>
+                          )}
+                          <span className="text-[10px] font-mono text-zinc-500">{e.version}</span>
+                        </div>
                       </div>
                       <div className="text-muted-foreground text-[11px] mt-0.5 truncate flex items-center gap-1">
                         <span>{e.author}</span>
@@ -582,13 +697,23 @@ export function PrimarySidebar({
                           size="sm"
                           variant={isInstalled ? 'outline' : 'default'}
                           className={cn(
-                            'ml-auto h-6 px-2.5 text-[11px] font-medium transition-all',
+                            'ml-auto h-6 px-2.5 text-[11px] font-medium transition-all cursor-pointer',
                             isInstalled
                               ? 'border-zinc-700 text-zinc-300 hover:bg-destructive/15 hover:text-destructive hover:border-destructive/40'
                               : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                           )}
                           onClick={() => {
-                            toggleExtension(e.name);
+                            const existingKey = installed.find(item => {
+                              const it = item.toLowerCase();
+                              const itNorm = normalizeExtensionKey(item);
+                              return (
+                                it === e.id.toLowerCase() ||
+                                it === e.name.toLowerCase() ||
+                                itNorm === normalizeExtensionKey(e.id) ||
+                                itNorm === normalizeExtensionKey(e.name)
+                              );
+                            });
+                            toggleExtension(existingKey || e.name);
                             if (isInstalled) {
                               uninstallExtension(e.id).catch(() => {});
                             } else {
@@ -604,27 +729,12 @@ export function PrimarySidebar({
                 );
               })}
 
-          {!extLoading &&
-            extList.filter(e => {
-              if (extCategory === 'Installed') {
-                return installed.includes(e.name) || installed.includes(e.id);
-              }
-              return true;
-            }).length === 0 && (
-              <div className="py-8 text-center text-xs text-muted-foreground">
-                <Package className="w-8 h-8 mx-auto mb-2 text-zinc-600" />
-                <p>No extensions found.</p>
-                <p className="text-[10px] text-zinc-500 mt-1">
-                  Try searching for python, rust, docker, theme, or security.
-                </p>
-              </div>
-            )}
-
-          <p className="text-[10px] text-muted-foreground mt-4 text-center">
-            Connected to Open VSX Registry. Tens of thousands of extensions supported.
-          </p>
-        </div>
-      )}
+            <p className="text-[10px] text-muted-foreground mt-4 text-center">
+              Connected to Open VSX Registry. Tens of thousands of extensions supported.
+            </p>
+          </div>
+        );
+      })()}
 
       {view === 'Threat Intelligence' && (
         <div className="p-3">
