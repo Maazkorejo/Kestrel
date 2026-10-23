@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense, useRef } from 'react';
+import { useState, useEffect, useMemo, lazy, Suspense, useRef } from 'react';
 import { ClientOnly } from '@tanstack/react-router';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import {
@@ -47,11 +47,12 @@ import { Input } from '@/components/ui/input';
 import { Toaster, toast } from 'sonner';
 import { IconButton, FileIcon } from './controls';
 import { PrimarySidebar, ThreatIntel, type SidebarView } from './sidebar';
-import { RightInspector, type LogEntry } from './inspector';
-import { WorkspaceDialogs, type Modal } from './dialogs';
-import { AuthGateway } from './auth-gateway';
+import type { LogEntry } from './inspector';
+import type { Modal } from './dialogs';
 import { KestrelHeaderBrand } from '../branding/kestrel-header-brand';
 import { KestrelSplashScreen } from '../branding/kestrel-splash-screen';
+import { AICommandPalette } from './ai-command-palette';
+import { ComplianceMatrix } from './compliance-matrix';
 import {
   initialFiles,
   initialFindings,
@@ -83,6 +84,9 @@ import { cn } from '@/lib/utils';
 
 const CodeEditor = lazy(() => import('./code-editor'));
 const CyberTerminal = lazy(() => import('./cyber-terminal'));
+const RightInspector = lazy(() => import('./inspector').then(m => ({ default: m.RightInspector })));
+const WorkspaceDialogs = lazy(() => import('./dialogs').then(m => ({ default: m.WorkspaceDialogs })));
+const AuthGateway = lazy(() => import('./auth-gateway').then(m => ({ default: m.AuthGateway })));
 
 function flattenTreeToFiles(nodes: any[]): Record<string, string> {
   const result: Record<string, string> = {};
@@ -172,6 +176,70 @@ export function Workspace() {
   const [splashActive, setSplashActive] = useState(true);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspacePath, setWorkspacePath] = useState('');
+  const [aiCommandOpen, setAiCommandOpen] = useState(false);
+  const [complianceOpen, setComplianceOpen] = useState(false);
+  const [sessionModifiedFiles, setSessionModifiedFiles] = useState<string[]>([]);
+  const [gitChanges, setGitChanges] = useState<string[]>([]);
+
+  const changedFiles = useMemo(() => {
+    const set = new Set<string>();
+    sessionModifiedFiles.forEach(f => {
+      if (f && f.trim()) set.add(f);
+    });
+    dirty.forEach(f => {
+      if (f && f.trim()) set.add(f);
+    });
+    gitChanges.forEach(f => {
+      if (f && f.trim()) set.add(f);
+    });
+    return Array.from(set);
+  }, [sessionModifiedFiles, dirty, gitChanges]);
+
+  useEffect(() => {
+    if (view === 'Changes') {
+      getGitStatus()
+        .then(res => {
+          if (res.branch) setGitBranch(res.branch);
+          const list = [...(res.unstaged || []), ...(res.staged || []), ...(res.untracked || [])];
+          setGitChanges(list);
+        })
+        .catch(() => {});
+    }
+  }, [view]);
+
+  const armorScore = useMemo(() => {
+    if (findings.length === 0) return 100;
+    const high = findings.filter(f => f.severity === 'HIGH').length;
+    const medium = findings.filter(f => f.severity === 'MEDIUM').length;
+    const low = findings.filter(f => f.severity === 'LOW').length;
+    const penalty = high * 20 + medium * 8 + low * 3;
+    return Math.max(10, Math.min(100, 100 - penalty));
+  }, [findings]);
+
+  const handleSimulateFinding = (findingId?: string) => {
+    if (findingId) {
+      const match = findings.find(f => f.id === findingId);
+      if (match) selectFinding(match);
+    }
+    setModal('sandbox');
+  };
+
+  const handleThreatIntelFinding = (findingId?: string) => {
+    if (findingId) {
+      const match = findings.find(f => f.id === findingId);
+      if (match) selectFinding(match);
+    }
+    setModal('threat');
+  };
+
+  const handleInspectFinding = (findingId?: string) => {
+    if (findingId) {
+      const match = findings.find(f => f.id === findingId);
+      if (match) selectFinding(match);
+    }
+    setRight(true);
+    setRightTab('AI Chat');
+  };
 
   useEffect(() => {
     (window as any).__openAboutKestrel = () => setModal('about');
@@ -223,6 +291,8 @@ export function Workspace() {
     getGitStatus()
       .then(res => {
         if (res.branch) setGitBranch(res.branch);
+        const list = [...(res.unstaged || []), ...(res.staged || []), ...(res.untracked || [])];
+        setGitChanges(list);
       })
       .catch(() => {});
     getAuditHistory()
@@ -332,6 +402,7 @@ export function Workspace() {
           .then(() => {
             setSavedFiles(old => ({ ...old, [activeFile]: content }));
             setDirty(old => old.filter(f => f !== activeFile));
+            setSessionModifiedFiles(old => (old.includes(activeFile) ? old : [...old, activeFile]));
           })
           .catch(() => {});
       }
@@ -377,7 +448,16 @@ export function Workspace() {
       setWorkspaceName(rootTitle);
       setWorkspacePath(res.root_path || target);
       setDirty([]);
+      setSessionModifiedFiles([]);
+      setGitChanges([]);
       setFindings([]);
+      getGitStatus()
+        .then(st => {
+          if (st.branch) setGitBranch(st.branch);
+          const changes = [...(st.unstaged || []), ...(st.staged || []), ...(st.untracked || [])];
+          setGitChanges(changes);
+        })
+        .catch(() => {});
       toast.success(`Opened folder: ${rootTitle}`, { id: 'ws-open' });
       log(`Workspace folder loaded: ${res.root_path || target}`);
     } catch (err: any) {
@@ -442,6 +522,7 @@ export function Workspace() {
     const content = files[file] ?? '';
     setSavedFiles(old => ({ ...old, [file]: content }));
     setDirty(old => old.filter(f => f !== file));
+    setSessionModifiedFiles(old => (old.includes(file) ? old : [...old, file]));
     setPreview(null);
     try {
       const res = await writeWorkspaceFile(file, content);
@@ -582,16 +663,24 @@ export function Workspace() {
       : (files[activeFile] ?? '').replace('python:3.11-slim', 'python:3.11.10-slim');
   };
 
-  const fix = () => {
+  const fix = (findingId?: string) => {
     if (modal === 'diff') {
       setModal(null);
       return;
     }
-    if (!currentFinding) {
+    let target = currentFinding;
+    if (findingId) {
+      const match = findings.find(f => f.id === findingId);
+      if (match) {
+        selectFinding(match);
+        target = match;
+      }
+    }
+    if (!target) {
       toast.info('No active security finding to patch');
       return;
     }
-    selectFinding(currentFinding);
+    selectFinding(target);
     setModal('diff');
   };
 
@@ -602,6 +691,7 @@ export function Workspace() {
     setFiles(old => ({ ...old, [file]: patched }));
     setSavedFiles(old => ({ ...old, [file]: patched }));
     setDirty(old => old.filter(f => f !== file));
+    setSessionModifiedFiles(old => (old.includes(file) ? old : [...old, file]));
     setFindings(old => old.filter(f => f.id !== currentFinding.id));
     setModal(null);
 
@@ -712,8 +802,16 @@ export function Workspace() {
     } else if (a === 'refresh') toast.success('Files refreshed');
     else if (a === 'commit') {
       gitCommit('Kestrel security update')
-        .then(() => toast.success('Changes committed to git repository'))
-        .catch(() => toast.success('Changes committed in workspace'));
+        .then(() => {
+          setSessionModifiedFiles([]);
+          setGitChanges([]);
+          toast.success('Changes committed to git repository');
+        })
+        .catch(() => {
+          setSessionModifiedFiles([]);
+          setGitChanges([]);
+          toast.success('Changes committed in workspace');
+        });
     } else if (a === 'tools') {
       setView('Tools');
       setSidebar(true);
@@ -735,7 +833,10 @@ export function Workspace() {
     const listener = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       const key = e.key.toLowerCase();
-      if (key === 'k' || key === 'p') {
+      if (key === 'k') {
+        e.preventDefault();
+        setAiCommandOpen(true);
+      } else if (key === 'p') {
         e.preventDefault();
         setPalette(true);
         setQuery('');
@@ -809,12 +910,11 @@ export function Workspace() {
             variant="outline"
             className="command-search"
             onClick={() => {
-              setQuery('');
-              setPalette(true);
+              setAiCommandOpen(true);
             }}
           >
-            <Search size={14} />
-            <span>Search files and actions…</span>
+            <Sparkles size={14} className="text-emerald-400" />
+            <span>Kestrel AI Assistant & Commands…</span>
             <kbd>Ctrl K</kbd>
           </Button>
           <div className="title-actions">
@@ -962,6 +1062,8 @@ export function Workspace() {
                       setInstalled(old => (old.includes(name) ? old.filter(n => n !== name) : [...old, name]));
                       toast.success(`${name} ${installed.includes(name) ? 'uninstalled' : 'installed'}`);
                     }}
+                    changedFiles={changedFiles}
+                    branch={gitBranch}
                   />
                 </Panel>
                 <Separator className="resize-handle horizontal" />
@@ -1072,6 +1174,10 @@ export function Workspace() {
                               onCursor={(ln, col) => setCursor({ line: ln, column: col })}
                               onFix={fix}
                               onSave={() => save()}
+                              onSimulate={handleSimulateFinding}
+                              onThreatIntel={handleThreatIntelFinding}
+                              onInspectFinding={handleInspectFinding}
+                              onAICommand={() => setAiCommandOpen(true)}
                             />
                           </Suspense>
                         </ClientOnly>
@@ -1293,19 +1399,28 @@ export function Workspace() {
               <>
                 <Separator className="resize-handle horizontal" />
                 <Panel id="inspector" defaultSize="320px" minSize="280px" maxSize="480px">
-                  <RightInspector
-                    tab={rightTab}
-                    setTab={setRightTab}
-                    onClose={() => setRight(false)}
-                    finding={currentFinding || undefined}
-                    findings={findings}
-                    onFix={fix}
-                    onAction={action}
-                    logs={logs}
-                    clearLogs={() => setLogs([])}
-                    scanning={scanning}
-                    activeCode={files[activeFile] ?? ''}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="h-full flex items-center justify-center p-6 bg-[#121312] text-xs font-mono text-muted-foreground gap-2">
+                        <Sparkles size={14} className="animate-spin text-emerald-400" />
+                        <span>Initializing AI Security Assistant...</span>
+                      </div>
+                    }
+                  >
+                    <RightInspector
+                      tab={rightTab}
+                      setTab={setRightTab}
+                      onClose={() => setRight(false)}
+                      finding={currentFinding || undefined}
+                      findings={findings}
+                      onFix={fix}
+                      onAction={action}
+                      logs={logs}
+                      clearLogs={() => setLogs([])}
+                      scanning={scanning}
+                      activeCode={files[activeFile] ?? ''}
+                    />
+                  </Suspense>
                 </Panel>
               </>
             )}
@@ -1348,10 +1463,27 @@ export function Workspace() {
               {stages[scanStage]}…
             </span>
           ) : (
-            <span className="status-item scan-status">
-              <ShieldCheck size={12} />
-              Last scan: active
-            </span>
+            <Button
+              variant="ghost"
+              className="status-item font-mono gap-1.5 hover:bg-emerald-500/10 transition-colors"
+              onClick={() => setComplianceOpen(true)}
+              title="Click to view full Compliance Matrix (OWASP, SOC 2, PCI-DSS)"
+            >
+              <ShieldCheck
+                size={12}
+                className={
+                  armorScore >= 90
+                    ? 'text-emerald-400'
+                    : armorScore >= 70
+                    ? 'text-yellow-400'
+                    : 'text-red-400'
+                }
+              />
+              <span className="font-semibold">Armor: {armorScore}/100</span>
+              <span className="text-[10px] text-muted-foreground hidden sm:inline">
+                ({armorScore >= 90 ? 'Defended' : armorScore >= 70 ? 'Moderate' : 'At Risk'})
+              </span>
+            </Button>
           )}
           <div className="status-spacer" />
           <Button
@@ -1383,49 +1515,87 @@ export function Workspace() {
           <IconButton label="Notifications" icon={Bell} className="status-bell" onClick={() => setModal('account')} />
         </footer>
 
-        <WorkspaceDialogs
-          modal={modal}
-          close={() => setModal(null)}
-          settings={settings}
-          setSettings={setSettings}
-          original={originalForDiff()}
-          modified={patchFor()}
-          applyPatch={applyPatch}
-          onNew={newFile}
-          history={history}
-          findings={findings}
-          currentFinding={currentFinding}
-          vulnerableLine={currentFinding ? (currentFinding.cwe === 'CWE-78' ? 48 : currentFinding.line) : 48}
-          userProfile={userProfile}
-          onSignOut={handleSignOut}
-          onOpenAuthGateway={() => setAuthGateOpen(true)}
-          onOpenFolder={handleOpenFolder}
-          onOpenFile={handleOpenFile}
-          onDiscard={() => {
-            if (pendingClose) {
-              setFiles(old => ({ ...old, [pendingClose]: savedFiles[pendingClose] ?? '' }));
-              closeTab(pendingClose, true);
-            }
-            setModal(null);
+        <Suspense fallback={null}>
+          <WorkspaceDialogs
+            modal={modal}
+            close={() => setModal(null)}
+            settings={settings}
+            setSettings={setSettings}
+            original={originalForDiff()}
+            modified={patchFor()}
+            applyPatch={applyPatch}
+            onNew={newFile}
+            history={history}
+            findings={findings}
+            currentFinding={currentFinding}
+            vulnerableLine={currentFinding ? (currentFinding.cwe === 'CWE-78' ? 48 : currentFinding.line) : 48}
+            userProfile={userProfile}
+            onSignOut={handleSignOut}
+            onOpenAuthGateway={() => setAuthGateOpen(true)}
+            onOpenFolder={handleOpenFolder}
+            onOpenFile={handleOpenFile}
+            onNavigateToLine={(targetLine, targetFile) => {
+              if (targetFile && targetFile !== activeFile && files[targetFile] !== undefined) {
+                setActiveFile(targetFile);
+              }
+              setLine(targetLine);
+            }}
+            onDiscard={() => {
+              if (pendingClose) {
+                setFiles(old => ({ ...old, [pendingClose]: savedFiles[pendingClose] ?? '' }));
+                closeTab(pendingClose, true);
+              }
+              setModal(null);
+            }}
+            onSave={() => {
+              if (pendingClose) {
+                save(pendingClose);
+                closeTab(pendingClose, true);
+              }
+              setModal(null);
+            }}
+          />
+        </Suspense>
+
+        <Suspense fallback={null}>
+          <AuthGateway
+            open={authGateOpen}
+            onSuccess={u => {
+              setUserProfile(u);
+              setAuthGateOpen(false);
+            }}
+            onGuest={() => {
+              setAuthGateOpen(false);
+            }}
+          />
+        </Suspense>
+
+        <AICommandPalette
+          open={aiCommandOpen}
+          onClose={() => setAiCommandOpen(false)}
+          selectedText=""
+          selectedRange={{ startLine: line, endLine: line + 4 }}
+          activeFile={activeFile}
+          fullCode={files[activeFile] ?? ''}
+          onApplyPatch={newCode => {
+            setFiles(old => ({ ...old, [activeFile]: newCode }));
+            setSavedFiles(old => ({ ...old, [activeFile]: newCode }));
+            setDirty(old => old.filter(f => f !== activeFile));
+            setSessionModifiedFiles(old => (old.includes(activeFile) ? old : [...old, activeFile]));
+            writeWorkspaceFile(activeFile, newCode)
+              .then(() => toast.success(`Saved patched code to disk: ${activeFile}`))
+              .catch(() => {});
           }}
-          onSave={() => {
-            if (pendingClose) {
-              save(pendingClose);
-              closeTab(pendingClose, true);
-            }
-            setModal(null);
-          }}
+          onAction={action}
+          onOpenCompliance={() => setComplianceOpen(true)}
         />
 
-        <AuthGateway
-          open={authGateOpen}
-          onSuccess={u => {
-            setUserProfile(u);
-            setAuthGateOpen(false);
-          }}
-          onGuest={() => {
-            setAuthGateOpen(false);
-          }}
+        <ComplianceMatrix
+          open={complianceOpen}
+          onClose={() => setComplianceOpen(false)}
+          findings={findings}
+          onSelectFinding={selectFinding}
+          onOpenDiff={() => setModal('diff')}
         />
 
         <Dialog open={palette} onOpenChange={setPalette}>

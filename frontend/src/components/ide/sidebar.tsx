@@ -61,6 +61,8 @@ export function PrimarySidebar({
   onAction,
   installed,
   toggleExtension,
+  changedFiles = [],
+  branch = 'main',
 }: {
   view: SidebarView;
   workspaceName?: string;
@@ -74,6 +76,8 @@ export function PrimarySidebar({
   onAction: (action: string) => void;
   installed: string[];
   toggleExtension: (name: string) => void;
+  changedFiles?: string[];
+  branch?: string;
 }) {
   const [expanded, setExpanded] = useState<string[]>([]);
   const [search, setSearch] = useState('');
@@ -349,20 +353,31 @@ export function PrimarySidebar({
 
       {view === 'Changes' && (
         <div className="p-3">
-          <div className="flex items-center gap-2 mb-4 text-xs">
-            <GitBranch size={14} />
-            main
-            <span className="text-primary ml-auto">Up to date</span>
+          <div className="flex items-center gap-2 mb-4 text-xs font-mono">
+            <GitBranch size={14} className="text-emerald-400" />
+            <span>{branch}</span>
+            <span className="text-primary ml-auto text-[11px]">
+              {changedFiles.length > 0 ? `${changedFiles.length} file(s) modified` : 'Up to date'}
+            </span>
           </div>
           <Input
             aria-label="Commit message"
             placeholder="Message (Ctrl+Enter to commit)"
             value={commit}
             onChange={e => setCommit(e.target.value)}
+            className="text-xs font-mono"
+            onKeyDown={e => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && commit.trim() && staged.length) {
+                setCommitted(true);
+                setStaged([]);
+                setCommit('');
+                onAction('commit');
+              }
+            }}
           />
           <Button
             size="sm"
-            className="w-full my-2"
+            className="w-full my-2 h-7 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-mono"
             disabled={!commit.trim() || !staged.length}
             onClick={() => {
               setCommitted(true);
@@ -371,30 +386,45 @@ export function PrimarySidebar({
               onAction('commit');
             }}
           >
-            <Check size={14} />
-            Commit staged changes
+            <Check size={13} />
+            <span>Commit staged changes ({staged.length})</span>
           </Button>
-          <div className="micro-label mt-4 mb-2">
-            CHANGES <span className="count">{committed ? 0 : 2}</span>
+          <div className="micro-label mt-4 mb-2 flex items-center justify-between">
+            <span>CHANGES</span>
+            <span className="count">{changedFiles.length}</span>
           </div>
-          {!committed &&
-            ['src/inference.py', 'src/config.py'].map(file => (
-              <div className="flex items-center gap-1" key={file}>
-                <Button variant="ghost" className="tree-row flex-1" onClick={() => openFile(file, true)}>
-                  <FileIcon path={file} />
-                  <span>{file.split('/').pop()}</span>
-                  <span className="ml-auto text-warning">M</span>
-                </Button>
-                <IconButton
-                  label={staged.includes(file) ? 'Unstage Change' : 'Stage Change'}
-                  icon={staged.includes(file) ? Check : FilePlus2}
-                  onClick={() =>
-                    setStaged(old => (old.includes(file) ? old.filter(f => f !== file) : [...old, file]))
-                  }
-                />
-              </div>
-            ))}
-          <p className="text-[11px] text-muted-foreground mt-6">
+          {changedFiles.length > 0 ? (
+            <div className="space-y-1">
+              {changedFiles.map(file => (
+                <div className="flex items-center gap-1 group" key={file}>
+                  <Button
+                    variant="ghost"
+                    className="tree-row flex-1 text-xs justify-start h-7 px-2 hover:bg-muted/40 font-mono"
+                    onClick={() => openFile(file, true)}
+                    title={file}
+                  >
+                    <FileIcon path={file} />
+                    <span className="truncate max-w-[130px]">{file.split('/').pop()}</span>
+                    <span className="ml-auto text-warning font-mono text-[11px] font-bold">M</span>
+                  </Button>
+                  <IconButton
+                    label={staged.includes(file) ? 'Unstage Change' : 'Stage Change'}
+                    icon={staged.includes(file) ? Check : FilePlus2}
+                    onClick={() =>
+                      setStaged(old => (old.includes(file) ? old.filter(f => f !== file) : [...old, file]))
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="p-4 text-center text-xs font-mono text-muted-foreground bg-[#101110] rounded-lg border border-border/30">
+              <Check size={16} className="text-emerald-400 mx-auto mb-1.5" />
+              <span>Working directory clean.</span>
+              <p className="text-[10px] text-muted-foreground/60 mt-0.5">No modified files detected.</p>
+            </div>
+          )}
+          <p className="text-[11px] text-muted-foreground font-mono mt-6">
             Local repository wired to backend Git service.
           </p>
         </div>

@@ -31,7 +31,10 @@ export function KestrelSplashScreen({ onReady }: KestrelSplashScreenProps) {
     );
 
     try {
-      const health = await checkBackendHealth();
+      const health = await Promise.race([
+        checkBackendHealth(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Backend timeout')), 2200)),
+      ]);
 
       setSteps(prev =>
         prev.map(s =>
@@ -115,12 +118,24 @@ export function KestrelSplashScreen({ onReady }: KestrelSplashScreenProps) {
 
       {/* Center: Full Logo Lockup & Real Initialization Pipeline */}
       <div className="relative z-10 flex flex-col items-center max-w-lg w-full px-6">
+        {/* Animated Brand Emblem & Full Banner */}
+        <div className="relative mb-5 flex items-center justify-center">
+          <div className="absolute inset-0 bg-emerald-500/20 rounded-full blur-xl animate-pulse" />
+          <div className="relative w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-500/20 via-[#161816] to-cyan-500/20 border border-emerald-500/40 shadow-2xl flex items-center justify-center p-2.5">
+            <img
+              src="/branding/kestrel-symbol.svg"
+              alt="Kestrel"
+              className="w-full h-full object-contain filter drop-shadow-[0_0_12px_rgba(16,185,129,0.5)]"
+            />
+          </div>
+        </div>
+
         {/* Official Full Logo Banner */}
-        <div className="mb-8 flex justify-center">
+        <div className="mb-6 flex justify-center">
           <img
             src="/branding/kestrel-logo-banner.png"
             alt="Kestrel: Hunt flaws. Ship armor."
-            className="w-full max-w-[440px] object-contain filter drop-shadow-[0_8px_32px_rgba(16,185,129,0.22)]"
+            className="w-full max-w-[380px] object-contain filter drop-shadow-[0_8px_32px_rgba(16,185,129,0.22)]"
           />
         </div>
 

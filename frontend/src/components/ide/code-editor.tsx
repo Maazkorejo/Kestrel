@@ -87,6 +87,10 @@ export default function CodeEditor({
   onCursor,
   onFix,
   onSave,
+  onSimulate,
+  onThreatIntel,
+  onInspectFinding,
+  onAICommand,
 }: {
   path: string;
   value: string;
@@ -95,8 +99,12 @@ export default function CodeEditor({
   line: number;
   settings: EditorSettings;
   onCursor: (line: number, column: number) => void;
-  onFix: () => void;
+  onFix: (findingId?: string) => void;
   onSave?: () => void;
+  onSimulate?: (findingId?: string) => void;
+  onThreatIntel?: (findingId?: string) => void;
+  onInspectFinding?: (findingId?: string) => void;
+  onAICommand?: () => void;
 }) {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const decorations = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
@@ -106,6 +114,18 @@ export default function CodeEditor({
   cursorRef.current = onCursor;
   const saveRef = useRef(onSave);
   saveRef.current = onSave;
+  const simulateRef = useRef(onSimulate);
+  simulateRef.current = onSimulate;
+  const threatIntelRef = useRef(onThreatIntel);
+  threatIntelRef.current = onThreatIntel;
+  const inspectFindingRef = useRef(onInspectFinding);
+  inspectFindingRef.current = onInspectFinding;
+  const aiCommandRef = useRef(onAICommand);
+  aiCommandRef.current = onAICommand;
+  const findingsRef = useRef(findings);
+  findingsRef.current = findings;
+  const pathRef = useRef(path);
+  pathRef.current = path;
 
   const updateIndicators = (editor: monaco.editor.IStandaloneCodeEditor) => {
     const model = editor.getModel();
@@ -157,14 +177,15 @@ export default function CodeEditor({
   }, [line, path]);
 
   useEffect(() => {
-    const provider = monaco.languages.registerCodeActionProvider('python', {
+    // 1. CodeAction QuickFix Provider
+    const actionProvider = monaco.languages.registerCodeActionProvider('*', {
       provideCodeActions(model, range) {
         const markers = monaco.editor
           .getModelMarkers({ resource: model.uri })
           .filter(m => m.startLineNumber === range.startLineNumber);
         return {
           actions: markers.map(m => ({
-            title: 'Review AI Patch',
+            title: '✨ 1-Click AI Fix (NVIDIA Nemotron)',
             kind: 'quickfix',
             diagnostics: [m],
             isPreferred: true,
@@ -174,24 +195,134 @@ export default function CodeEditor({
         };
       },
     });
-    return () => provider.dispose();
+
+    // 2. Interactive CodeLens Provider
+    const codeLensProvider = monaco.languages.registerCodeLensProvider('*', {
+      provideCodeLenses(model) {
+        const lenses: monaco.languages.CodeLens[] = [];
+        const currentFindings = findingsRef.current;
+        const currentPath = pathRef.current;
+        const active = currentFindings.filter(f => f.file === currentPath || model.uri.path.endsWith(f.file));
+
+        for (const f of active) {
+          if (f.line <= model.getLineCount()) {
+            const range = new monaco.Range(f.line, 1, f.line, 1);
+            // Title & Severity Badge
+            lenses.push({
+              range,
+              command: {
+                id: 'secstudio.inspectFinding',
+                title: `🛡️ [${f.severity}] ${f.cwe || f.id}: ${f.title}`,
+                arguments: [f.id],
+              },
+            });
+            // 1-Click AI Fix Lens
+            lenses.push({
+              range,
+              command: {
+                id: 'secstudio.patchWithId',
+                title: '✨ 1-Click AI Fix',
+                arguments: [f.id],
+              },
+            });
+            // Simulate Attack Lens
+            lenses.push({
+              range,
+              command: {
+                id: 'secstudio.simulateAttack',
+                title: '⚡ Simulate Exploit',
+                arguments: [f.id],
+              },
+            });
+            // Threat Intel Lens
+            lenses.push({
+              range,
+              command: {
+                id: 'secstudio.threatIntel',
+                title: '🌐 Threat Intel',
+                arguments: [f.id],
+              },
+            });
+          }
+        }
+        return { lenses, dispose: () => {} };
+      },
+      resolveCodeLens(_model, codeLens) {
+        return codeLens;
+      },
+    });
+
+    // 3. Taint Inlay Hints Provider
+    const inlayHintsProvider = monaco.languages.registerInlayHintsProvider('*', {
+      provideInlayHints(model, range) {
+        const hints: monaco.languages.InlayHint[] = [];
+        const currentFindings = findingsRef.current;
+        const currentPath = pathRef.current;
+        const active = currentFindings.filter(f => f.file === currentPath || model.uri.path.endsWith(f.file));
+
+        for (const f of active) {
+          if (f.line >= range.startLineNumber && f.line <= range.endLineNumber) {
+            const lineMaxCol = model.getLineMaxColumn(f.line);
+            hints.push({
+              position: { lineNumber: f.line, column: lineMaxCol },
+              label: `  ⮜ [Sink: ${f.cwe || 'Unsafe Execution'}]`,
+              kind: monaco.languages.InlayHintKind.Type,
+              paddingLeft: true,
+              tooltip: `Vulnerable AST Sink: ${f.title}`,
+            });
+          }
+        }
+        return { hints, dispose: () => {} };
+      },
+    });
+
+    return () => {
+      actionProvider.dispose();
+      codeLensProvider.dispose();
+      inlayHintsProvider.dispose();
+    };
   }, []);
 
   const onMount: OnMount = editor => {
     editorRef.current = editor;
     decorations.current = editor.createDecorationsCollection();
+
+    // Register Ctrl+K AI Command Palette
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => {
+      aiCommandRef.current?.();
+    });
+
+    // Register Command Handlers
     editor.addAction({
       id: 'secstudio.patch',
       label: 'Review AI Patch',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Period],
       run: () => fixRef.current(),
     });
+
     editor.addAction({
       id: 'secstudio.save',
       label: 'Save File to Disk',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
       run: () => saveRef.current?.(),
     });
+
+    monaco.editor.registerCommand('secstudio.patchWithId', (_accessor, findingId) => {
+      fixRef.current(findingId);
+    });
+
+    monaco.editor.registerCommand('secstudio.inspectFinding', (_accessor, findingId) => {
+      inspectFindingRef.current?.(findingId);
+    });
+
+    monaco.editor.registerCommand('secstudio.simulateAttack', (_accessor, findingId) => {
+      simulateRef.current?.(findingId);
+    });
+
+    monaco.editor.registerCommand('secstudio.threatIntel', (_accessor, findingId) => {
+      threatIntelRef.current?.(findingId);
+    });
+
     editor.onDidChangeCursorPosition(e => cursorRef.current(e.position.lineNumber, e.position.column));
     if (line) {
       editor.revealLineInCenter(line);
@@ -200,34 +331,58 @@ export default function CodeEditor({
     updateIndicators(editor);
   };
 
+  const isBinary = path.endsWith('.db') || path.endsWith('.sqlite') || path.endsWith('.bin') || path.endsWith('.exe');
+
   return (
-    <Editor
-      theme="secstudio"
-      path={path}
-      value={value}
-      language={languageFor(path)}
-      onChange={v => onChange(v ?? '')}
-      onMount={onMount}
-      loading={<div className="text-muted-foreground text-xs p-4">Loading editor…</div>}
-      options={{
-        fontFamily: 'JetBrains Mono, Consolas, monospace',
-        fontSize: settings.fontSize,
-        lineHeight: 24,
-        tabSize: settings.tabSize,
-        minimap: { enabled: settings.minimap, maxColumn: 65, scale: 1 },
-        wordWrap: settings.wordWrap ? 'on' : 'off',
-        padding: { top: 16 },
-        scrollBeyondLastLine: false,
-        renderLineHighlight: 'all',
-        smoothScrolling: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-        glyphMargin: true,
-        folding: true,
-        automaticLayout: true,
-        overviewRulerBorder: false,
-        scrollbar: { verticalScrollbarSize: 7, horizontalScrollbarSize: 7 },
-        bracketPairColorization: { enabled: true },
-      }}
-    />
+    <div className="relative w-full h-full flex flex-col">
+      {isBinary && (
+        <div className="bg-amber-950/40 border-b border-amber-500/30 px-3 py-1.5 flex items-center justify-between text-xs font-mono text-amber-300 shrink-0 z-10">
+          <div className="flex items-center gap-2">
+            <span className="font-bold">Database File:</span>
+            <span>{path.split('/').pop()} is an SQLite binary database, not plain source code.</span>
+          </div>
+          <span className="text-[10px] text-muted-foreground">Binary Database Storage</span>
+        </div>
+      )}
+      <div className="flex-1 w-full relative min-h-0">
+        <Editor
+          theme="secstudio"
+          path={path}
+          value={value}
+          language={isBinary ? 'sql' : languageFor(path)}
+          onChange={v => onChange(v ?? '')}
+          onMount={onMount}
+          loading={<div className="text-muted-foreground text-xs p-4">Loading editor…</div>}
+          options={{
+            fontFamily: 'JetBrains Mono, Consolas, monospace',
+            fontSize: settings.fontSize,
+            lineHeight: 24,
+            tabSize: settings.tabSize,
+            minimap: { enabled: settings.minimap, maxColumn: 65, scale: 1 },
+            wordWrap: settings.wordWrap ? 'on' : 'off',
+            padding: { top: 16 },
+            scrollBeyondLastLine: false,
+            codeLens: true,
+            codeLensFontFamily: 'JetBrains Mono, monospace',
+            codeLensFontSize: 11,
+            inlayHints: {
+              enabled: 'on',
+              fontSize: 10,
+              fontFamily: 'JetBrains Mono, monospace',
+            },
+            renderControlCharacters: false,
+            renderLineHighlight: 'all',
+            smoothScrolling: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+            glyphMargin: true,
+            folding: true,
+            automaticLayout: true,
+            overviewRulerBorder: false,
+            scrollbar: { verticalScrollbarSize: 7, horizontalScrollbarSize: 7 },
+            bracketPairColorization: { enabled: true },
+          }}
+        />
+      </div>
+    </div>
   );
 }
 

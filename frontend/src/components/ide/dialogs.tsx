@@ -59,8 +59,10 @@ function GoogleIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
+import { ThreatFlowCanvas } from './threat-flow-canvas';
+
 const SecurityDiff = lazy(() => import('./code-editor').then(m => ({ default: m.SecurityDiff })));
-export type Modal = 'settings' | 'account' | 'sandbox' | 'threat' | 'cicd' | 'history' | 'diff' | 'newfile' | 'newfolder' | 'openfolder' | 'openfile' | 'unsaved' | 'simulator' | 'about' | null;
+export type Modal = 'settings' | 'account' | 'sandbox' | 'threat' | 'cicd' | 'history' | 'diff' | 'newfile' | 'newfolder' | 'openfolder' | 'openfile' | 'unsaved' | 'simulator' | 'about' | 'compliance' | null;
 
 export function WorkspaceDialogs({
   modal,
@@ -82,6 +84,7 @@ export function WorkspaceDialogs({
   onOpenAuthGateway,
   onOpenFolder,
   onOpenFile,
+  onNavigateToLine,
 }: {
   modal: Modal;
   close: () => void;
@@ -102,6 +105,7 @@ export function WorkspaceDialogs({
   onOpenAuthGateway?: () => void;
   onOpenFolder?: (path?: string) => void;
   onOpenFile?: (path?: string) => void;
+  onNavigateToLine?: (line: number, file?: string) => void;
 }) {
   const [settingsTab, setSettingsTab] = useState('Editor Preferences');
   const [accountTab, setAccountTab] = useState('Profile');
@@ -1272,58 +1276,17 @@ export function WorkspaceDialogs({
         )}
 
         {modal === 'threat' && (
-          <>
-            <div className="flex items-center text-xs text-muted-foreground">
-              <Network size={14} className="mr-2" />
-              Architectural data flow graph
-              <span className="ml-auto flex">
-                <IconButton label="Zoom In" icon={ZoomIn} onClick={() => setZoom(Math.min(1.5, zoom + 0.1))} />
-                <IconButton label="Zoom Out" icon={ZoomOut} onClick={() => setZoom(Math.max(0.6, zoom - 0.1))} />
-                <IconButton label="Reset Canvas" icon={RotateCcw} onClick={() => setZoom(1)} />
-              </span>
-            </div>
-            <div className="threat-canvas">
-              <div className="flow-graph" style={{ transform: `scale(${zoom})` }}>
-                <Button
-                  variant="outline"
-                  className={cn('flow-node source', node === 'source' && 'node-selected')}
-                  onClick={() => setNode('source')}
-                >
-                  <span className="micro-label">SOURCE</span>
-                  <strong>API request</strong>
-                  <code>sample.source_ip</code>
-                </Button>
-                <ArrowRight className="flow-arrow text-danger" />
-                <Button
-                  variant="outline"
-                  className={cn('flow-node sanitizer', node === 'sanitizer' && 'node-selected')}
-                  onClick={() => setNode('sanitizer')}
-                >
-                  <span className="micro-label">SANITIZER</span>
-                  <strong>IP validation</strong>
-                  <code>ipaddress.ip_address()</code>
-                </Button>
-                <ArrowRight className="flow-arrow text-primary" />
-                <Button
-                  variant="outline"
-                  className={cn('flow-node sink', node === 'sink' && 'node-selected')}
-                  onClick={() => setNode('sink')}
-                >
-                  <span className="micro-label">SINK</span>
-                  <strong>Subprocess</strong>
-                  <code>check_output()</code>
-                </Button>
-              </div>
-            </div>
-            <div className="text-xs text-muted-foreground">
-              <span className="font-mono text-foreground">{node.toUpperCase()}</span> ·{' '}
-              {node === 'source'
-                ? 'Untrusted data enters the application through the prediction API.'
-                : node === 'sanitizer'
-                ? 'Proposed patch validates the address and blocks shell metacharacters.'
-                : 'Current execution sink uses shell=True. Apply the patch to protect this flow.'}
-            </div>
-          </>
+          <div className="py-2">
+            <ThreatFlowCanvas
+              onNavigateToLine={(targetLine, targetFile) => {
+                close();
+                onNavigateToLine?.(targetLine, targetFile);
+              }}
+              onSimulate={() => {
+                toast.info('Simulating automated payload trajectory...');
+              }}
+            />
+          </div>
         )}
 
         {modal === 'cicd' && (
