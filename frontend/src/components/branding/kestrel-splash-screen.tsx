@@ -22,19 +22,31 @@ export function KestrelSplashScreen({ onReady }: KestrelSplashScreenProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isFadingOut, setIsFadingOut] = useState(false);
 
+  const pollBackendHealth = async (maxAttempts = 35, intervalMs = 400) => {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await checkBackendHealth();
+        if (res && (res.status === 'ok' || res.service)) {
+          return res;
+        }
+      } catch (e) {
+        // Backend engine is still initializing, wait and retry
+      }
+      await new Promise(r => setTimeout(r, intervalMs));
+    }
+    throw new Error('Could not establish connection with Kestrel backend on port 8000 after 14 seconds.');
+  };
+
   const runStartupSequence = async () => {
     setErrorMsg(null);
 
-    // Step 1: Health check
+    // Step 1: Health check with resilient polling
     setSteps(prev =>
       prev.map(s => (s.id === 'backend' ? { ...s, status: 'running' } : s))
     );
 
     try {
-      const health = await Promise.race([
-        checkBackendHealth(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Backend timeout')), 2200)),
-      ]);
+      const health = await pollBackendHealth(35, 400);
 
       setSteps(prev =>
         prev.map(s =>
