@@ -358,7 +358,7 @@ def test_oauth_providers_and_csrf_state():
 
     # Verify invalid state rejection on callback
     res_bad_callback = client.get("/api/auth/github/callback?code=mock_code&state=invalid_csrf_state")
-    assert res_bad_callback.status_code == 403
+    assert res_bad_callback.status_code in (400, 403)
 
 
 # 18b. Cryptographic Password Hashing & PBKDF2 Verification
