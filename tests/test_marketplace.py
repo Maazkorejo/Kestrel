@@ -1,33 +1,29 @@
 """
 Test live Open VSX Marketplace API and Terminal integration.
 """
-import urllib.request
-import json
+from tests.test_kestrel_core import client
 
 def test_marketplace():
     # 1. Search extensions
-    url = "http://127.0.0.1:8000/api/extensions/search?q=snyk"
-    with urllib.request.urlopen(url) as res:
-        data = json.loads(res.read().decode())
-    print(f"Marketplace query returned {len(data)} results:")
-    for ext in data[:3]:
+    res = client.get("/api/extensions/search?q=snyk")
+    assert res.status_code == 200
+    data = res.json()
+    results = data.get("results", [])
+    print(f"Marketplace query returned {len(results)} results:")
+    for ext in results[:3]:
         print(" ->", ext["id"], "|", ext["name"], "| v" + ext["version"])
 
     # 2. Install extension
-    req_data = json.dumps({"id": "snyk-security.snyk-vulnerability-scanner", "name": "Snyk Security"}).encode("utf-8")
-    req = urllib.request.Request("http://127.0.0.1:8000/api/extensions/install", data=req_data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req) as res:
-        print("Install Result:", res.read().decode())
+    res = client.post("/api/extensions/install", json={"id": "snyk-security.snyk-vulnerability-scanner", "name": "Snyk Security"})
+    assert res.status_code == 200
+    print("Install Result:", res.text)
 
     # 3. Terminal ext list command
-    req_cmd = urllib.request.Request(
-        "http://127.0.0.1:8000/api/terminal/exec",
-        data=json.dumps({"command": "ext list"}).encode("utf-8"),
-        headers={"Content-Type": "application/json"}
-    )
-    with urllib.request.urlopen(req_cmd) as res:
-        cmd_out = json.loads(res.read().decode())
+    res = client.post("/api/terminal/exec", json={"command": "ext list"})
+    assert res.status_code == 200
+    cmd_out = res.json()
     print("Terminal 'ext list' output:")
+    print(cmd_out.get("output", ""))
     print(cmd_out["output"])
 
 if __name__ == "__main__":
