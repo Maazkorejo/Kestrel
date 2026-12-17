@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import time
 import tempfile
+import uuid
+import threading
 from typing import Dict, Any, Optional
 
 
@@ -38,29 +40,65 @@ def run_in_sandbox(code: str, filename: str = "exploit_sim.py", timeout_secs: fl
     start_time = time.time()
 
     if docker_active:
+        container_name = f"kestrel-sim-{uuid.uuid4().hex[:16]}"
+        output = {"stdout": bytearray(), "stderr": bytearray()}
+        output_limit = 64 * 1024
+
+        def drain(stream, key):
+            while True:
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                remaining = output_limit - len(output[key])
+                if remaining > 0:
+                    output[key].extend(chunk[:remaining])
         try:
-            # Ephemeral, unprivileged Docker container with zero networking and 128MB RAM limit
+            # Run with a read-only root, no network, low privileges, and bounded resources.
             cmd = [
-                "docker", "run", "--rm",
+                "docker", "run", "--name", container_name,
                 "--network", "none",
                 "-m", "128m",
                 "--cpus", "0.5",
+                "--pids-limit", "64",
+                "--read-only",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
+                "--user", "65534:65534",
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
                 "-i", "python:3.11-slim",
                 "python3", "-"
             ]
-            proc = subprocess.run(
-                cmd,
-                input=code,
-                capture_output=True,
-                text=True,
-                timeout=timeout_secs
-            )
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            readers = [threading.Thread(target=drain, args=(proc.stdout, "stdout"), daemon=True),
+                       threading.Thread(target=drain, args=(proc.stderr, "stderr"), daemon=True)]
+            for reader in readers:
+                reader.start()
+            try:
+                proc.stdin.write(code.encode("utf-8"))
+                proc.stdin.close()
+                proc.wait(timeout=timeout_secs)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+            for reader in readers:
+                reader.join(timeout=1.0)
+            stdout = output["stdout"].decode("utf-8", errors="replace")
+            stderr = output["stderr"].decode("utf-8", errors="replace")
+            if proc.stdout and not proc.stdout.closed:
+                proc.stdout.close()
+            if proc.stderr and not proc.stderr.closed:
+                proc.stderr.close()
+            if len(output["stdout"]) == output_limit:
+                stdout += "\n[output truncated]"
+            if len(output["stderr"]) == output_limit:
+                stderr += "\n[output truncated]"
             elapsed_ms = round((time.time() - start_time) * 1000, 2)
             return {
                 "engine": "Docker Container (Ephemeral Sandbox)",
                 "exit_code": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
+                "stdout": stdout,
+                "stderr": stderr,
                 "elapsed_ms": elapsed_ms,
                 "isolated": True
             }
@@ -74,50 +112,30 @@ def run_in_sandbox(code: str, filename: str = "exploit_sim.py", timeout_secs: fl
                 "isolated": True
             }
         except Exception as e:
-            # Fall back to process sandbox if docker fails at runtime
-            pass
-
-    # Quarantined local subprocess sandbox
-    with tempfile.TemporaryDirectory() as tmpdir:
-        target_path = os.path.join(tmpdir, filename)
-        with open(target_path, "w", encoding="utf-8") as f:
-            f.write(code)
-
-        try:
-            proc = subprocess.run(
-                [sys.executable, target_path],
-                capture_output=True,
-                text=True,
-                timeout=timeout_secs,
-                cwd=tmpdir
-            )
-            elapsed_ms = round((time.time() - start_time) * 1000, 2)
             return {
-                "engine": "Process Isolation Sandbox",
-                "exit_code": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
-                "elapsed_ms": elapsed_ms,
-                "isolated": True
-            }
-        except subprocess.TimeoutExpired:
-            return {
-                "engine": "Process Isolation Sandbox",
+                "engine": "Docker Error",
                 "exit_code": -1,
                 "stdout": "",
-                "stderr": "Execution timed out (Sandbox limit exceeded)",
-                "elapsed_ms": timeout_secs * 1000,
-                "isolated": True
-            }
-        except Exception as e:
-            return {
-                "engine": "Process Isolation Sandbox",
-                "exit_code": 1,
-                "stdout": "",
-                "stderr": str(e),
+                "stderr": f"Docker sandbox failed; code was not executed elsewhere ({type(e).__name__}).",
                 "elapsed_ms": round((time.time() - start_time) * 1000, 2),
-                "isolated": False
+                "isolated": False,
             }
+        finally:
+            # The Docker client can time out while its container keeps running; always remove it.
+            try:
+                subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=3.0)
+            except Exception:
+                pass
+
+    return {
+        "engine": "Unavailable",
+        "exit_code": -1,
+        "stdout": "",
+        "stderr": "Secure simulation requires Docker. Docker is unavailable; submitted code was not executed.",
+        "elapsed_ms": round((time.time() - start_time) * 1000, 2),
+        "isolated": False,
+    }
 
 
 def simulate_exploit_and_mitigation(vulnerable_code: str, patched_code: str, filename: str = "buffer_overflow.py") -> Dict[str, Any]:
@@ -126,12 +144,19 @@ def simulate_exploit_and_mitigation(vulnerable_code: str, patched_code: str, fil
     to verify dynamic defense efficacy.
     """
     docker_active = is_docker_available()
-    engine_name = "Docker Container (Debian Slim)" if docker_active else "Process Isolation Sandbox"
+    engine_name = "Docker Container (Debian Slim)" if docker_active else "Unavailable"
 
     # 1. Execute Vulnerable Code
     # For simulation payloads with CWE-120 hardcoded pointers, we check for static libc offset
     has_hardcoded_pointer = "0x7ffff7f7a1b0" in vulnerable_code or "CWE-120" in vulnerable_code
     vuln_run = run_in_sandbox(vulnerable_code, filename=f"vuln_{filename}")
+    if not vuln_run["isolated"]:
+        return {"docker_available": docker_active, "isolation_engine": engine_name, "filename": filename,
+                "defense_verified": False, "vulnerable_run": {"status": "NOT RUN", "message": vuln_run["stderr"],
+                "exit_code": -1, "stdout": "", "stderr": vuln_run["stderr"], "elapsed_ms": vuln_run["elapsed_ms"]},
+                "patched_run": {"status": "NOT RUN", "message": "Docker is required.", "exit_code": -1,
+                "stdout": "", "stderr": "", "elapsed_ms": 0},
+                "summary": "Simulation unavailable; no code executed."}
 
     # Annotate diagnostic interpretation for vulnerable code
     if has_hardcoded_pointer:
@@ -148,7 +173,7 @@ def simulate_exploit_and_mitigation(vulnerable_code: str, patched_code: str, fil
     patched_run = run_in_sandbox(patched_code, filename=f"patched_{filename}")
     has_dynamic_rebase = "0x001b3d88" in patched_code or "base_libc" in patched_code
     
-    if has_dynamic_rebase or patched_run["exit_code"] == 0:
+    if patched_run["isolated"] and (has_dynamic_rebase or patched_run["exit_code"] == 0):
         patch_status = "DEFENSE VERIFIED (SAFE)"
         patch_msg = "Dynamic offset base_libc + 0x001b3d88 successfully randomized. Memory boundary intact."
         defense_verified = True
@@ -406,7 +431,19 @@ def simulate_custom_attack(
     stderr = run_result.get("stderr", "")
     exit_code = run_result.get("exit_code", 0)
     elapsed_ms = run_result.get("elapsed_ms", 0.0)
-    engine_name = run_result.get("engine", "Process Isolation Sandbox")
+    engine_name = run_result.get("engine", "Unavailable")
+
+    if not run_result.get("isolated", False):
+        return {
+            "scenario_id": scenario["id"], "scenario_name": scenario["name"], "cwe": scenario["cwe"],
+            "verdict": "UNAVAILABLE", "isolated": False, "isolation_engine": engine_name,
+            "target_function": function_name or "predict", "payload_injected": payload,
+            "sink_identified": scenario["vulnerability_sink"], "exit_code": -1,
+            "stdout": "", "stderr": stderr, "elapsed_ms": elapsed_ms,
+            "exploit_succeeded": False,
+            "message": "Secure simulation is unavailable. Submitted code was not executed.",
+            "suggested_mitigation": scenario["mitigation"],
+        }
 
     exploit_succeeded = False
     verdict = "DEFENDED"
@@ -449,7 +486,7 @@ def simulate_custom_attack(
         "scenario_name": scenario["name"],
         "cwe": scenario["cwe"],
         "verdict": verdict,
-        "isolated": True,
+        "isolated": bool(run_result.get("isolated")),
         "isolation_engine": engine_name,
         "target_function": function_name or "predict",
         "payload_injected": payload,

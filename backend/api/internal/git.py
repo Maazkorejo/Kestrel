@@ -3,6 +3,7 @@ Kestrel AI - Internal Git Source Control Router.
 Manages repository status, staging, committing, pushing, and pulling.
 """
 import asyncio
+from pathlib import Path
 from typing import Dict, Any
 from fastapi import APIRouter
 
@@ -25,6 +26,8 @@ async def git_status_endpoint():
 async def git_stage_endpoint(payload: Dict[str, Any]):
     """Stages specific file or all files."""
     file_path = payload.get("path", "")
+    if file_path and (Path(file_path).is_absolute() or ".." in Path(file_path).parts):
+        return {"success": False, "error": "Path must be relative to the active workspace."}
     return await asyncio.to_thread(stage_file, file_path, get_active_workspace())
 
 
@@ -32,6 +35,8 @@ async def git_stage_endpoint(payload: Dict[str, Any]):
 async def git_unstage_endpoint(payload: Dict[str, Any]):
     """Unstages specific file from Git index."""
     file_path = payload.get("path", "")
+    if Path(file_path).is_absolute() or ".." in Path(file_path).parts:
+        return {"success": False, "error": "Path must be relative to the active workspace."}
     return await asyncio.to_thread(unstage_file, file_path, get_active_workspace())
 
 

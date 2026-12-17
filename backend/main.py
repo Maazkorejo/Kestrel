@@ -12,10 +12,15 @@ from fastapi.responses import HTMLResponse, Response
 import httpx
 
 _ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
-load_dotenv(dotenv_path=_ENV_PATH)
+if _ENV_PATH.exists():
+    load_dotenv(dotenv_path=_ENV_PATH)
+_CONFIG_ENV = Path(os.getenv("APPDATA") or os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "Kestrel" / "settings.env"
+if _CONFIG_ENV.exists():
+    load_dotenv(dotenv_path=_CONFIG_ENV, override=True)
 
 from .models import HealthResponse
 from .api import internal_router, external_router
+from .services.auth_service import is_valid_local_session, get_local_session_role
 
 app = FastAPI(
     title="Kestrel AI Engine",
@@ -26,11 +31,70 @@ app = FastAPI(
 # Enable CORS for local development and desktop clients
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=["http://127.0.0.1:8080", "http://localhost:8080", "http://127.0.0.1:8000", "http://localhost:8000"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def limit_request_body(request: Request, call_next):
+    """Reject oversized API bodies before downstream JSON parsing and analysis."""
+    if request.url.path.startswith("/api/"):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > 600 * 1024:
+                    return Response("Request body too large", status_code=413)
+            except ValueError:
+                return Response("Invalid Content-Length", status_code=400)
+        original_receive = request._receive
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await original_receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > 600 * 1024:
+                    raise RequestBodyTooLarge()
+            return message
+
+        request._receive = limited_receive
+        try:
+            return await call_next(request)
+        except RequestBodyTooLarge:
+            return Response("Request body too large", status_code=413)
+    return await call_next(request)
+
+
+class RequestBodyTooLarge(Exception):
+    pass
+
+
+@app.middleware("http")
+async def require_local_session_for_sensitive_routes(request: Request, call_next):
+    """Require a local session for routes that expose or mutate host resources."""
+    path = request.url.path
+    sensitive = (
+        path.startswith("/api/")
+        and path not in ("/api/health", "/api/auth/guest", "/api/auth/register", "/api/auth/login-credentials",
+                         "/api/auth/login", "/api/auth/github/start", "/api/auth/github/callback",
+                         "/api/auth/google/start", "/api/auth/google/callback", "/api/auth/providers",
+                         "/api/auth/oauth-config", "/api/scan/static",
+                         "/api/extensions/search", "/api/extensions/installed"))
+    if sensitive:
+        auth = request.headers.get("authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if not is_valid_local_session(token):
+            return Response('{"detail":"Valid local session required"}', status_code=401, media_type="application/json")
+        role = get_local_session_role(token)
+        guest_blocked = (path.startswith(("/api/git/", "/api/sandbox/", "/api/simulator/"))
+                         or path in {"/api/settings/save", "/api/auth/oauth-config/save", "/api/cicd/generate",
+                                     "/api/extensions/install", "/api/extensions/uninstall", "/api/workspace/clear-cache"})
+        if role == "GUEST" and guest_blocked:
+            return Response('{"detail":"Sign in to use this feature"}', status_code=403, media_type="application/json")
+    return await call_next(request)
 
 # Health status and configuration check
 @app.get("/api/health", response_model=HealthResponse)

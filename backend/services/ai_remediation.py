@@ -6,6 +6,7 @@ in-memory SHA-256 caching, and timeout protection for sub-second perceived laten
 import os
 import re
 import json
+import ast
 import difflib
 from pathlib import Path
 from typing import Dict, Any, Optional
@@ -13,10 +14,13 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from ..models import RemediateRequest, RemediationResult, Finding, AskAiRequest, AskAiResponse
 from ..analyzers.secrets import redact_secrets
-from .cache_db import compute_ast_hash, get_cached_remediation, set_cached_remediation
 
 _ENV_PATH = Path(__file__).resolve().parent.parent.parent / ".env"
-load_dotenv(dotenv_path=_ENV_PATH)
+if _ENV_PATH.exists():
+    load_dotenv(dotenv_path=_ENV_PATH)
+_APP_CONFIG_PATH = Path(os.getenv("APPDATA") or os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "Kestrel" / "settings.env"
+if _APP_CONFIG_PATH.exists():
+    load_dotenv(dotenv_path=_APP_CONFIG_PATH, override=True)
 
 SYSTEM_DEFENSIVE_PROMPT = """You are SecStudio AI, an expert DevSecOps and defensive security reasoning engine powered by NVIDIA Nemotron.
 Provide a concise defensive fix for the verified vulnerability.
@@ -27,6 +31,18 @@ Output JSON only with keys:
 
 # High-speed in-memory patch cache
 PATCH_CACHE: Dict[str, RemediationResult] = {}
+
+
+def _validate_patched_code(candidate: Any, request: RemediateRequest) -> str:
+    if not isinstance(candidate, str) or not candidate.strip():
+        raise ValueError("AI response did not contain source code")
+    if len(candidate.encode("utf-8")) > 1024 * 1024:
+        raise ValueError("AI patch exceeds the output limit")
+    if candidate == request.code:
+        raise ValueError("AI response did not change the source")
+    if request.language.lower() in {"python", "py"} or request.filename.lower().endswith((".py", ".pyw")):
+        ast.parse(candidate, filename=request.filename)
+    return candidate
 
 
 def _query_ollama_local(prompt: str, ollama_url: str = "http://localhost:11434", model_name: str = "nemotron-mini") -> Optional[Dict[str, Any]]:
@@ -63,25 +79,10 @@ def generate_remediation(request: RemediateRequest) -> RemediationResult:
     finding = request.finding
     threat_intel = request.threat_intel or {}
     cache_key = f"{finding.cwe_id}:{finding.code_snippet.strip()}:{request.code.strip()}"
-    ast_hash = compute_ast_hash(finding.code_snippet, finding.cwe_id)
 
     # 1. Instant Cache Hit (In-memory)
     if cache_key in PATCH_CACHE:
         return PATCH_CACHE[cache_key]
-
-    # 2. Persistent SQLite Cache Hit
-    cached_sqlite = get_cached_remediation(ast_hash)
-    if cached_sqlite:
-        cached_result = RemediationResult(
-            finding_id=finding.id,
-            root_cause=cached_sqlite["root_cause"],
-            exploit_scenario=cached_sqlite["exploit_scenario"],
-            patch_summary=cached_sqlite["patch_summary"],
-            diff=cached_sqlite["diff"],
-            patched_full_code=cached_sqlite["patched_full_code"]
-        )
-        PATCH_CACHE[cache_key] = cached_result
-        return cached_result
 
     safe_code = redact_secrets(request.code)
     user_prompt = f"""<verified_finding>
@@ -90,7 +91,7 @@ Title: {finding.title}
 CWE: {finding.cwe_id}
 Architectural Role: {finding.architectural_role or 'SINK'}
 Enclosing Function: {finding.enclosing_function or 'global'}
-Offending Snippet: {finding.code_snippet}
+Offending Snippet: {redact_secrets(finding.code_snippet)}
 </verified_finding>
 
 <inspected_code>
@@ -108,7 +109,10 @@ Respond with JSON only."""
     if offline_mode or llm_provider == "ollama":
         ollama_data = _query_ollama_local(user_prompt, ollama_url, ollama_model)
         if ollama_data and isinstance(ollama_data, dict):
-            patched_code = ollama_data.get("patched_code", request.code)
+            try:
+                patched_code = _validate_patched_code(ollama_data.get("patched_code"), request)
+            except (ValueError, SyntaxError):
+                return _fallback_remediation(request)
             orig_lines = request.code.splitlines(keepends=True)
             patched_lines = patched_code.splitlines(keepends=True)
             diff_lines = list(difflib.unified_diff(
@@ -138,7 +142,10 @@ Respond with JSON only."""
         # Check if local Ollama is active as second-tier fallback before heuristic
         ollama_data = _query_ollama_local(user_prompt, ollama_url, ollama_model)
         if ollama_data and isinstance(ollama_data, dict):
-            patched_code = ollama_data.get("patched_code", request.code)
+            try:
+                patched_code = _validate_patched_code(ollama_data.get("patched_code"), request)
+            except (ValueError, SyntaxError):
+                return _fallback_remediation(request)
             orig_lines = request.code.splitlines(keepends=True)
             patched_lines = patched_code.splitlines(keepends=True)
             diff_lines = list(difflib.unified_diff(
@@ -166,7 +173,7 @@ Title: {finding.title}
 CWE: {finding.cwe_id}
 Architectural Role: {finding.architectural_role or 'SINK'}
 Enclosing Function: {finding.enclosing_function or 'global'}
-Offending Snippet: {finding.code_snippet}
+Offending Snippet: {redact_secrets(finding.code_snippet)}
 </verified_finding>
 
 <inspected_code>
@@ -202,7 +209,7 @@ Respond with JSON only."""
         else:
             data = json.loads(content)
 
-        patched_full_code = data.get("patched_code", request.code)
+        patched_full_code = _validate_patched_code(data.get("patched_code"), request)
 
         orig_lines = request.code.splitlines(keepends=True)
         patched_lines = patched_full_code.splitlines(keepends=True)
@@ -224,16 +231,6 @@ Respond with JSON only."""
             patched_full_code=patched_full_code
         )
         PATCH_CACHE[cache_key] = result
-        set_cached_remediation(
-            ast_hash=ast_hash,
-            language=request.language,
-            finding_id=finding.id,
-            cwe_id=finding.cwe_id,
-            root_cause=result.root_cause,
-            patch_summary=result.patch_summary,
-            diff=result.diff,
-            patched_code=result.patched_full_code
-        )
         return result
 
     except Exception as e:
@@ -361,7 +358,7 @@ def ask_vulnerability_ai(request: AskAiRequest) -> AskAiResponse:
 You are assisting a developer in analyzing a static analysis finding flagged by the AST security engine:
 - Vulnerability Type: {cwe_id} ({title})
 - Location: {request.filename or 'src/inference.py'} line {request.line_number or 48}
-- Offending Line: {request.code_snippet or 'predictions = model_predict(X)'}
+- Offending Line: {redact_secrets(request.code_snippet or 'predictions = model_predict(X)')}
 
 GUIDELINES & ARCHITECTURAL CONTEXT:
 1. The AST scanner flagged line 48 because external telemetry vector `X` is passed to the prediction dispatch sink without input validation or boundary checking.
@@ -379,13 +376,13 @@ GUIDELINES & ARCHITECTURAL CONTEXT:
     safe_code = redact_secrets(request.code or "")
     user_prompt = f"""Vulnerability: {cwe_id} ({title})
 File: {request.filename or 'src/inference.py'}:{request.line_number or 48}
-Offending Line: {request.code_snippet or 'predictions = model_predict(X)'}
+Offending Line: {redact_secrets(request.code_snippet or 'predictions = model_predict(X)')}
 
 Inspected Code Context:
 {safe_code}
 
 Developer Inquiry:
-{request.question}
+{redact_secrets(request.question)}
 
 Provide an actionable, structured security explanation with Root Cause, Exploit Vector, and the Secure Fix snippet."""
 

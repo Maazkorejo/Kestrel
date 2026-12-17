@@ -4,6 +4,7 @@ Manages GitHub and Google OAuth 2.0 authorization, CSRF state verification, and 
 """
 import os
 import json
+from urllib.parse import urlsplit
 from typing import Dict, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -26,6 +27,31 @@ def _get_request_base_url(request: Request) -> str:
     if env_base:
         return env_base.rstrip("/")
     return str(request.base_url).rstrip("/")
+
+
+def _is_loopback_base(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+        return (parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+                and parsed.username is None and parsed.password is None and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
+
+
+def _profile_script_json(profile: Dict[str, Any]) -> str:
+    return (json.dumps(profile, ensure_ascii=True)
+            .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
+
+
+def _callback_html(provider: str, profile: Dict[str, Any], host_base: str) -> HTMLResponse:
+    payload = _profile_script_json(profile)
+    target_origin = json.dumps(host_base)
+    provider_title = "GitHub" if provider == "github" else "Google"
+    return HTMLResponse(f"""<!doctype html><html><head><meta charset="utf-8"><title>Sign in complete</title></head>
+<body><p>Sign in complete. You can close this window.</p><script>
+if (window.opener) {{ window.opener.postMessage({{type:'OAUTH_AUTH_SUCCESS', user:{payload}}}, {target_origin}); window.close(); }}
+else {{ window.location.replace('/?auth=success&provider={provider}'); }}
+</script></body></html>""")
 
 
 def _render_oauth_setup_html(provider: str) -> HTMLResponse:
@@ -145,18 +171,25 @@ async def get_oauth_config_endpoint():
 @router.post("/oauth-config/save")
 async def save_oauth_config_endpoint(payload: Dict[str, Any]):
     """Updates OAuth client IDs and secrets in environment and persists to .env."""
-    return save_oauth_config(
-        google_client_id=payload.get("google_client_id"),
-        google_client_secret=payload.get("google_client_secret"),
-        github_client_id=payload.get("github_client_id"),
-        github_client_secret=payload.get("github_client_secret"),
-    )
+    from fastapi import HTTPException
+    try:
+        return save_oauth_config(
+            google_client_id=payload.get("google_client_id"),
+            google_client_secret=payload.get("google_client_secret"),
+            github_client_id=payload.get("github_client_id"),
+            github_client_secret=payload.get("github_client_secret"),
+        )
+    except Exception:
+        raise HTTPException(status_code=500, detail="Could not save OAuth credentials.")
 
 
 @router.get("/github/start")
 async def github_oauth_start(request: Request):
     """Initiates GitHub OAuth flow by generating authorization URL with CSRF state."""
     host_base = _get_request_base_url(request)
+    if not _is_loopback_base(host_base):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="OAuth is restricted to a loopback app origin.")
     auth_info = get_oauth_authorization_url("github", host_base)
     accept = request.headers.get("accept", "")
     if "text/html" in accept and "application/json" not in accept:
@@ -175,39 +208,22 @@ async def github_oauth_callback(request: Request, code: str = "", state: str = "
             status_code=400
         )
 
+    host_base = _get_request_base_url(request)
+    if not host_base.startswith(("http://127.0.0.1", "http://localhost")):
+        return HTMLResponse("OAuth callback rejected: non-loopback origin.", status_code=400)
+
     if not validate_oauth_state(state, "github"):
         return HTMLResponse(
             "<html><body><script>alert('Invalid or expired OAuth state parameter.'); window.location.href='/';</script></body></html>",
             status_code=403
         )
 
-    host_base = _get_request_base_url(request)
     try:
         profile = await exchange_github_code(code, host_base)
-        return HTMLResponse(f"""
-        <!DOCTYPE html>
-        <html>
-        <head><title>Authentication Successful</title></head>
-        <body style="background:#1a131d; color:#e2dbe5; font-family:sans-serif; display:flex; align-items:center; justify-content:center; height:100vh;">
-            <div style="text-align:center;">
-                <h3>Authenticated via GitHub</h3>
-                <p>Welcome, {profile.get('name')}. Synchronizing IDE session...</p>
-                <script>
-                    if (window.opener) {{
-                        window.opener.postMessage({{ type: 'OAUTH_AUTH_SUCCESS', user: {json.dumps(profile)} }}, '*');
-                        window.close();
-                    }} else {{
-                        window.location.href = '/?auth=success&provider=github';
-                    }}
-                </script>
-            </div>
-        </body>
-        </html>
-        """)
-    except Exception as e:
-        err_str = str(e).replace("'", "\\'")
+        return _callback_html("github", profile, host_base)
+    except Exception:
         return HTMLResponse(
-            f"<html><body><script>alert('GitHub Authentication Error: {err_str}'); window.location.href='/';</script></body></html>",
+            "<html><body>GitHub authentication failed. Return to Kestrel and try again.</body></html>",
             status_code=500
         )
 
@@ -216,6 +232,9 @@ async def github_oauth_callback(request: Request, code: str = "", state: str = "
 async def google_oauth_start(request: Request):
     """Initiates Google OAuth flow by generating authorization URL with CSRF state."""
     host_base = _get_request_base_url(request)
+    if not _is_loopback_base(host_base):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="OAuth is restricted to a loopback app origin.")
     auth_info = get_oauth_authorization_url("google", host_base)
     accept = request.headers.get("accept", "")
     if "text/html" in accept and "application/json" not in accept:
@@ -234,38 +253,21 @@ async def google_oauth_callback(request: Request, code: str = "", state: str = "
             status_code=400
         )
 
+    host_base = _get_request_base_url(request)
+    if not host_base.startswith(("http://127.0.0.1", "http://localhost")):
+        return HTMLResponse("OAuth callback rejected: non-loopback origin.", status_code=400)
+
     if not validate_oauth_state(state, "google"):
         return HTMLResponse(
             "<html><body><script>alert('Invalid or expired OAuth state parameter.'); window.location.href='/';</script></body></html>",
             status_code=403
         )
 
-    host_base = _get_request_base_url(request)
     try:
         profile = await exchange_google_code(code, host_base)
-        return HTMLResponse(f"""
-        <!DOCTYPE html>
-        <html>
-        <head><title>Authentication Successful</title></head>
-        <body style="background:#1a131d; color:#e2dbe5; font-family:sans-serif; display:flex; align-items:center; justify-content:center; height:100vh;">
-            <div style="text-align:center;">
-                <h3>Authenticated via Google</h3>
-                <p>Welcome, {profile.get('name')}. Synchronizing IDE session...</p>
-                <script>
-                    if (window.opener) {{
-                        window.opener.postMessage({{ type: 'OAUTH_AUTH_SUCCESS', user: {json.dumps(profile)} }}, '*');
-                        window.close();
-                    }} else {{
-                        window.location.href = '/?auth=success&provider=google';
-                    }}
-                </script>
-            </div>
-        </body>
-        </html>
-        """)
-    except Exception as e:
-        err_str = str(e).replace("'", "\\'")
+        return _callback_html("google", profile, host_base)
+    except Exception:
         return HTMLResponse(
-            f"<html><body><script>alert('Google Authentication Error: {err_str}'); window.location.href='/';</script></body></html>",
+            "<html><body>Google authentication failed. Return to Kestrel and try again.</body></html>",
             status_code=500
         )

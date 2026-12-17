@@ -11,9 +11,6 @@ from backend.models import (
     AuthResponse
 )
 from backend.services.auth_service import (
-    get_current_user,
-    save_user_profile,
-    logout_user,
     register_user,
     login_with_credentials,
     validate_session_token,
@@ -35,7 +32,7 @@ async def get_auth_me(request: Request):
         user = validate_session_token(token)
         if user:
             return user
-    return get_current_user()
+    raise HTTPException(status_code=401, detail="Valid local session required")
 
 
 @router.post("/register", response_model=AuthResponse)
@@ -46,14 +43,14 @@ async def register_endpoint(req: RegisterRequest):
             email=req.email,
             password=req.password,
             name=req.name or "",
-            role=req.role or "DEVSECOPS",
-            provider=req.provider or "credentials"
+            role="DEVSECOPS",
+            provider="credentials"
         )
         return result
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Registration failed: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Registration failed.")
 
 
 @router.post("/login-credentials", response_model=AuthResponse)
@@ -64,15 +61,15 @@ async def login_credentials_endpoint(req: LoginCredentialsRequest):
         return result
     except ValueError as e:
         raise HTTPException(status_code=401, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Authentication failed: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Authentication failed.")
 
 
 @router.post("/guest")
 async def guest_session_endpoint():
     """Creates and returns an offline guest session."""
     guest = create_guest_session()
-    return {"status": "ok", "user": guest}
+    return {"status": "ok", "user": guest, "token": guest.get("token")}
 
 
 @router.post("/login")
@@ -81,33 +78,7 @@ async def login_endpoint(payload: Dict[str, Any]):
     Logs in a user via OAuth or credential provider.
     Accepts provider ('google' or 'github'), name, email, and optional avatar_url.
     """
-    provider = payload.get("provider", "github").lower()
-    if provider not in ["google", "github"]:
-        raise HTTPException(status_code=400, detail="Provider must be 'google' or 'github'")
-
-    email = payload.get("email")
-    name = payload.get("name")
-    if not email or not name:
-        if provider == "google":
-            name = name or "Google Operator"
-            email = email or "operator@gmail.com"
-        else:
-            name = name or "GitHub Developer"
-            email = email or "developer@github.com"
-
-    avatar_url = payload.get("avatar_url", "")
-    role = payload.get("role", "SYS_ADMIN")
-    token = payload.get("token", "")
-
-    profile = save_user_profile(
-        provider=provider,
-        name=name,
-        email=email,
-        avatar_url=avatar_url,
-        role=role,
-        access_token=token
-    )
-    return {"status": "ok", "user": profile, "token": profile.get("token", "")}
+    raise HTTPException(status_code=410, detail="Unverified provider login is disabled. Complete the OAuth authorization flow or use credential login.")
 
 
 @router.post("/logout")
@@ -117,25 +88,31 @@ async def logout_endpoint(request: Request):
     if auth_header.startswith("Bearer "):
         token = auth_header.split(" ", 1)[1].strip()
         invalidate_session_token(token)
-    guest_profile = logout_user()
-    return {"status": "ok", "user": guest_profile}
+    guest_profile = create_guest_session()
+    return {"status": "ok", "user": guest_profile, "token": guest_profile.get("token")}
 
 
 @router.get("/saved-accounts")
 async def get_saved_accounts_endpoint():
     """Returns previously registered or signed-in accounts on this device."""
-    return {"accounts": get_saved_accounts()}
+    return {"accounts": [a for a in get_saved_accounts() if a.get("provider") != "guest"]}
 
 
 @router.post("/switch-account")
 async def switch_account_endpoint(payload: Dict[str, Any]):
     """Switches active session to a previously saved account."""
     user_id = payload.get("user_id")
+    password = payload.get("password")
     if not user_id:
         raise HTTPException(status_code=400, detail="User ID is required.")
+    if not isinstance(password, str) or not password:
+        raise HTTPException(status_code=400, detail="Account password is required.")
     try:
-        return quick_switch_account(user_id)
+        account = next((a for a in get_saved_accounts() if a["id"] == user_id), None)
+        if not account or account.get("provider") == "guest":
+            raise ValueError("Account not found.")
+        return quick_switch_account(user_id, password)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Account switch failed: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Account switch failed.")

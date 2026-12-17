@@ -179,7 +179,14 @@ export function AuthGateway({ open, onSuccess, onGuest }: AuthGatewayProps) {
   // Listen for OAuth completion messages posted by the OAuth callback popup window
   useEffect(() => {
     const handleOAuthMessage = (event: MessageEvent) => {
+      let apiOrigin = '';
+      try { apiOrigin = new URL(API_BASE).origin; } catch { return; }
+      if (event.origin !== apiOrigin || !event.source) return;
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS' && event.data?.user) {
+        const token = event.data.user.token;
+        if (typeof token !== 'string' || !token) return;
+        localStorage.setItem('secstudio.auth_token', token);
+        localStorage.removeItem('secstudio.guest_mode');
         toast.success(`Authenticated via ${event.data.user.provider || 'OAuth'}!`);
         onSuccess(event.data.user);
       }
@@ -190,10 +197,12 @@ export function AuthGateway({ open, onSuccess, onGuest }: AuthGatewayProps) {
 
   // Handle switching to a previously saved account
   const handleQuickSwitch = async (account: SavedAccount) => {
+    const accountPassword = window.prompt(`Enter the password for ${account.email} to switch accounts:`);
+    if (!accountPassword) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await switchAccount(account.id);
+      const res = await switchAccount(account.id, accountPassword);
       toast.success(`Welcome back, ${res.user.name}!`);
       onSuccess(res.user);
     } catch (err: any) {
@@ -229,8 +238,8 @@ export function AuthGateway({ open, onSuccess, onGuest }: AuthGatewayProps) {
       setError('Please provide an email and password.');
       return;
     }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (password.length < 10) {
+      setError('Password must be at least 10 characters.');
       return;
     }
     setError(null);

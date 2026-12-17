@@ -7,6 +7,7 @@ import os
 import re
 import time
 import httpx
+import json
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 
@@ -47,7 +48,7 @@ KNOWN_DEPENDENCY_CVES = {
 }
 
 AUDIT_EXTENSIONS = {
-    ".py", ".pyw", ".yar", ".yara", ".rules",
+    ".py", ".pyw", ".js", ".jsx", ".ts", ".tsx", ".sql", ".json", ".lock", ".yar", ".yara", ".rules",
     ".yml", ".yaml", ".dockerfile", ".sh", ".bash"
 }
 
@@ -64,6 +65,12 @@ def _version_is_lower(current_ver: str, required_ver: str) -> bool:
         return False
 
 
+def _parse_requirement_line(line: str):
+    """Parse only pinned requirements; avoid guessing on ranges and markers."""
+    match = re.match(r"^([A-Za-z0-9_.-]+)\s*==\s*([0-9]+(?:\.[0-9]+){0,3})(?:\s*(?:#.*)?)$", line.strip())
+    return (match.group(1).lower().replace("_", "-"), match.group(2)) if match else None
+
+
 def scan_dependencies(workspace_root: Path) -> List[DependencyVulnerability]:
     """Inspects manifest files (requirements.txt, package.json) for vulnerable dependencies."""
     vulns: List[DependencyVulnerability] = []
@@ -78,10 +85,9 @@ def scan_dependencies(workspace_root: Path) -> List[DependencyVulnerability]:
                 if not clean or clean.startswith("-"):
                     continue
 
-                match = re.match(r"^([a-zA-Z0-9_\-]+)\s*(?:==|<=|>=|<|>)\s*([0-9\.]+)", clean)
-                if match:
-                    pkg_name = match.group(1).lower()
-                    pkg_ver = match.group(2)
+                parsed = _parse_requirement_line(clean)
+                if parsed:
+                    pkg_name, pkg_ver = parsed
 
                     if pkg_name in KNOWN_DEPENDENCY_CVES:
                         for entry in KNOWN_DEPENDENCY_CVES[pkg_name]:
@@ -99,6 +105,28 @@ def scan_dependencies(workspace_root: Path) -> List[DependencyVulnerability]:
         except Exception as e:
             print(f"[!] Error scanning requirements.txt: {e}")
 
+    package_file = workspace_root / "package.json"
+    if package_file.exists():
+        try:
+            package_data = json.loads(package_file.read_text(encoding="utf-8"))
+            for section in ("dependencies", "devDependencies", "optionalDependencies"):
+                for package, declared in (package_data.get(section) or {}).items():
+                    version_match = re.fullmatch(r"[~^=]?v?(\d+(?:\.\d+){0,3})", str(declared).strip())
+                    if not version_match:
+                        continue
+                    pkg_name, pkg_ver = package.lower(), version_match.group(1)
+                    for entry in KNOWN_DEPENDENCY_CVES.get(pkg_name, []):
+                        if _version_is_lower(pkg_ver, entry["version_lt"]):
+                            vulns.append(DependencyVulnerability(
+                                package_name=pkg_name, installed_version=pkg_ver,
+                                vulnerability_id=entry["cve"], title=f"{pkg_name}: {entry['title']}",
+                                summary=entry["summary"], severity=entry["severity"],
+                                fixed_version=entry["fixed"],
+                                advisory_url=f"https://nvd.nist.gov/vuln/detail/{entry['cve']}"
+                            ))
+        except Exception as e:
+            print(f"[!] Error scanning package.json: {e}")
+
     return vulns
 
 
@@ -111,8 +139,10 @@ def scan_entire_workspace(max_files: int = 50) -> WorkspaceScanResponse:
     root = get_active_workspace()
 
     files_to_scan: List[Path] = []
+    truncated = False
+    max_files = max(1, min(int(max_files), 1000))
 
-    # Collect files
+    # Collect files, looking one eligible file beyond the limit to report truncation accurately.
     for dirpath, dirnames, filenames in os.walk(root):
         current_p = Path(dirpath)
         # Filter excluded directories in-place
@@ -130,13 +160,19 @@ def scan_entire_workspace(max_files: int = 50) -> WorkspaceScanResponse:
                 or lower_name.startswith("dockerfile.")
             ):
                 files_to_scan.append(fpath)
-                if len(files_to_scan) >= max_files:
+                if len(files_to_scan) > max_files:
+                    truncated = True
                     break
-        if len(files_to_scan) >= max_files:
+        if len(files_to_scan) > max_files:
             break
+    if truncated:
+        files_to_scan = files_to_scan[:max_files]
 
     findings_by_file: Dict[str, List[Finding]] = {}
     total_findings_count = 0
+    scanned_files_count = 0
+    skipped_large_files = 0
+    secrets_only_files = 0
     severities: Dict[str, int] = {
         "CRITICAL": 0,
         "HIGH": 0,
@@ -149,8 +185,14 @@ def scan_entire_workspace(max_files: int = 50) -> WorkspaceScanResponse:
     for fpath in files_to_scan:
         rel_str = str(fpath.relative_to(root)).replace("\\", "/")
         try:
+            if fpath.stat().st_size > 2 * 1024 * 1024:
+                skipped_large_files += 1
+                continue
             content = fpath.read_text(encoding="utf-8", errors="replace")
             lang = detect_language(fpath)
+            scanned_files_count += 1
+            if lang not in {"python", "dockerfile", "yara", "snort", "sigma"}:
+                secrets_only_files += 1
 
             scan_req = ScanRequest(
                 filename=fpath.name,
@@ -158,6 +200,8 @@ def scan_entire_workspace(max_files: int = 50) -> WorkspaceScanResponse:
                 code=content
             )
             result = run_static_analysis(scan_req)
+            for finding in result.findings:
+                finding.file = rel_str
 
             if result.findings:
                 findings_by_file[rel_str] = result.findings
@@ -190,14 +234,15 @@ def scan_entire_workspace(max_files: int = 50) -> WorkspaceScanResponse:
 
     # Persist in local SQLite history
     summary_data = {
-        "files_scanned": len(files_to_scan),
+        "files_scanned": scanned_files_count,
         "total_findings": total_findings_count,
         "dependencies_scanned": len(dep_vulns),
-        "health_score": health_score
+        "health_score": health_score,
+        "truncated": truncated,
     }
     record_workspace_audit(
         workspace_path=str(root),
-        total_files=len(files_to_scan),
+        total_files=scanned_files_count,
         total_findings=total_findings_count,
         critical_count=severities["CRITICAL"],
         high_count=severities["HIGH"],
@@ -207,12 +252,18 @@ def scan_entire_workspace(max_files: int = 50) -> WorkspaceScanResponse:
 
     return WorkspaceScanResponse(
         workspace_path=str(root),
-        total_files_scanned=len(files_to_scan),
+        total_files_scanned=scanned_files_count,
         total_findings=total_findings_count,
         health_score=health_score,
         severities=severities,
         findings_by_file=findings_by_file,
         dependency_vulnerabilities=dep_vulns,
         top_cwe_distribution=cwe_distribution,
-        scan_duration_ms=duration_ms
+        scan_duration_ms=duration_ms,
+        truncated=truncated,
+        coverage_notes=[
+            f"{secrets_only_files} files outside Python, Dockerfile, YARA, Sigma, and Snort formats received secret-pattern checks only.",
+            "Dependency matching uses a bundled advisory list and pinned or simple package.json versions; it is not a complete live SBOM audit."
+        ],
+        skipped_large_files=skipped_large_files,
     )

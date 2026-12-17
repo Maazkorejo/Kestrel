@@ -282,7 +282,8 @@ export function AICommandPalette({
     if (e.key === 'Enter') {
       e.preventDefault();
       if (filteredCommands.length > 0 && selectedIndex < filteredCommands.length) {
-        handleSelectCommand(filteredCommands[selectedIndex]);
+        const selected = filteredCommands[selectedIndex];
+        if (selected) handleSelectCommand(selected);
       } else if (search.trim()) {
         executeAIPrompt(search);
       }

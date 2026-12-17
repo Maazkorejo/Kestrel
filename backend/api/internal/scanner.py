@@ -23,7 +23,7 @@ async def scan_static(request: ScanRequest):
     """Executes deterministic static analysis (AST & Regex) in memory."""
     if len(request.code.encode("utf-8")) > 500 * 1024:
         raise HTTPException(status_code=400, detail="File exceeds maximum allowed size of 500 KB")
-    return run_static_analysis(request)
+    return await asyncio.to_thread(run_static_analysis, request)
 
 
 @router.post("/scan/workspace", response_model=WorkspaceScanResponse)

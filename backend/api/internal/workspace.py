@@ -27,8 +27,21 @@ async def open_workspace_endpoint(req: WorkspaceOpenRequest):
     try:
         set_active_workspace(req.folder_path)
         return get_workspace_tree()
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to open that workspace directory.")
+
+
+@router.post("/open-file-workspace", response_model=WorkspaceTreeResponse)
+async def open_file_workspace_endpoint(payload: dict):
+    """Open a selected file's parent directory as the workspace and return its tree."""
+    selected = Path(str(payload.get("path", ""))).resolve()
+    if not selected.is_file():
+        raise HTTPException(status_code=404, detail="Selected file does not exist.")
+    try:
+        set_active_workspace(str(selected.parent))
+        return get_workspace_tree()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to open the selected file's directory.")
 
 
 @router.get("/tree", response_model=WorkspaceTreeResponse)
@@ -59,8 +72,8 @@ async def read_file_endpoint(req: FileReadRequest):
         raise HTTPException(status_code=404, detail=f"File not found: {req.path}")
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to read the requested workspace file.")
 
 
 @router.post("/write", response_model=FileWriteResponse)
@@ -76,8 +89,8 @@ async def write_file_endpoint(req: FileWriteRequest):
         )
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to save the requested workspace file.")
 
 
 @router.post("/create")
@@ -86,8 +99,8 @@ async def create_file_endpoint(req: FileCreateRequest):
     try:
         created = create_workspace_node(req.path, is_dir=req.is_dir, content=req.content or "")
         return {"success": created, "path": req.path}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to create the requested workspace item.")
 
 
 @router.get("/history")

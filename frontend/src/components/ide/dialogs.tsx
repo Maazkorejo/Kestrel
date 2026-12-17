@@ -113,7 +113,7 @@ export function WorkspaceDialogs({
   const [path, setPath] = useState('');
   const [systemDirs, setSystemDirs] = useState<{ home: string; desktop: string; downloads: string; documents: string } | null>(null);
   const [sandbox, setSandbox] = useState<'idle' | 'running' | 'done'>('idle');
-  const [sandboxEngine, setSandboxEngine] = useState('Process Isolation Sandbox');
+  const [sandboxEngine, setSandboxEngine] = useState('Unavailable');
   const [sandboxOutputBefore, setSandboxOutputBefore] = useState('');
   const [sandboxOutputAfter, setSandboxOutputAfter] = useState('');
   const [sandboxMitigated, setSandboxMitigated] = useState<boolean | null>(null);
@@ -378,7 +378,9 @@ export function WorkspaceDialogs({
 
   const handleSwitchAccount = async (userId: string) => {
     try {
-      const res = await switchAccount(userId);
+      const accountPassword = window.prompt('Enter the account password to switch:');
+      if (!accountPassword) return;
+      const res = await switchAccount(userId, accountPassword);
       toast.success(`Switched account to ${res.user.name}`);
       close();
       window.location.reload();

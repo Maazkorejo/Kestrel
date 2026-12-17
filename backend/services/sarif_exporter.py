@@ -41,6 +41,14 @@ def export_to_sarif(findings: List[Finding], workspace_root: Optional[str] = Non
 
         # Format result location
         uri = default_filename
+        if workspace_root and f.file:
+            candidate = Path(f.file)
+            if not candidate.is_absolute():
+                candidate = Path(workspace_root) / candidate
+            try:
+                uri = candidate.resolve().relative_to(Path(workspace_root).resolve()).as_posix()
+            except (ValueError, OSError):
+                uri = Path(f.file).name
         results.append({
             "ruleId": f.rule_id,
             "level": SEVERITY_TO_SARIF_LEVEL.get(f.severity.value, "warning"),

@@ -20,8 +20,8 @@ async def cicd_generate_endpoint(payload: Dict[str, Any]):
     try:
         result = await asyncio.to_thread(generate_pipeline_file, str(workspace_dir), ci_provider)
         return result
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to generate the CI workflow.")
 
 
 @router.post("/webhooks/github")
@@ -35,8 +35,8 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
     repo_name = payload.get("repository", {}).get("full_name", "unknown/repo")
 
     return {
-        "status": "received",
+        "status": "received_not_processed",
         "event": event_type,
         "repository": repo_name,
-        "message": "DevSecOps audit queued for background evaluation."
+        "message": "Webhook received. No audit job is configured or queued."
     }

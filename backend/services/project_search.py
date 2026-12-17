@@ -28,6 +28,9 @@ def search_workspace(
     if not query:
         return {"total_matches": 0, "file_count": 0, "results": {}}
 
+    if len(query) > 256:
+        return {"error": "Search expression exceeds 256 characters.", "total_matches": 0, "file_count": 0, "results": {}}
+
     # Prepare regex pattern
     flags = 0 if match_case else re.IGNORECASE
     pattern_str = query
@@ -128,6 +131,9 @@ def replace_in_workspace(
     """Replaces all query occurrences across workspace files and saves to disk."""
     if not query:
         return {"files_modified": 0, "total_replacements": 0, "modified_files": []}
+
+    if len(query) > 256 or len(replacement) > 10_000:
+        return {"error": "Search expression or replacement exceeds the allowed size.", "files_modified": 0, "total_replacements": 0, "modified_files": []}
 
     flags = 0 if match_case else re.IGNORECASE
     pattern_str = query if is_regex else re.escape(query)

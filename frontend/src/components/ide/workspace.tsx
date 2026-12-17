@@ -68,6 +68,7 @@ import {
   scanFull,
   scanWorkspace,
   executeTerminalCommand,
+  continueAsGuest,
   writeWorkspaceFile,
   getGitStatus,
   gitCommit,
@@ -77,6 +78,7 @@ import {
   getCurrentUser,
   logoutUser,
   openWorkspaceFolder,
+  openFileWorkspace,
   readWorkspaceFile,
   getSystemDirectories,
 } from '@/lib/api';
@@ -275,7 +277,8 @@ export function Workspace() {
     const token = typeof localStorage !== 'undefined' ? localStorage.getItem('secstudio.auth_token') : null;
     const isGuest = typeof localStorage !== 'undefined' ? localStorage.getItem('secstudio.guest_mode') === 'true' : false;
 
-    getCurrentUser()
+    const bootstrap = token ? Promise.resolve(null) : continueAsGuest().then(() => null);
+    bootstrap.then(() => getCurrentUser())
       .then(u => {
         setUserProfile(u);
         if (!u.authenticated && !isGuest && !token) {
@@ -478,8 +481,16 @@ export function Workspace() {
     }
     try {
       toast.loading('Opening file...', { id: 'file-open' });
-      const res = await readWorkspaceFile(target);
       const cleanPath = target.replace(/\\/g, '/');
+      let relativePath = cleanPath;
+      if (/^(?:[A-Za-z]:\/|\/)/.test(cleanPath)) {
+        const tree = cleanPath === activeFile
+          ? null
+          : await openFileWorkspace(cleanPath);
+        const root = tree?.root_path.replace(/\\/g, '/').replace(/\/$/, '') || '';
+        relativePath = cleanPath.startsWith(`${root}/`) ? cleanPath.slice(root.length + 1) : cleanPath.split('/').pop() || cleanPath;
+      }
+      const res = await readWorkspaceFile(relativePath);
       setFiles(prev => ({ ...prev, [cleanPath]: res.content }));
       setSavedFiles(prev => ({ ...prev, [cleanPath]: res.content }));
       setTabs(prev => (prev.includes(cleanPath) ? prev : [...prev, cleanPath]));
@@ -1001,7 +1012,7 @@ export function Workspace() {
               aria-label="AI Patch"
               aria-pressed={modal === 'diff'}
               className={cn('activity-button', modal === 'diff' && 'active')}
-              onClick={fix}
+              onClick={() => fix()}
             >
               <Wrench size={18} />
               <span>AI Patch</span>
@@ -1149,7 +1160,7 @@ export function Workspace() {
                             Line {currentFinding.line} · {currentFinding.severity.toLowerCase()} risk
                           </span>
                         </div>
-                        <Button variant="ghost" size="sm" onClick={fix}>
+                        <Button variant="ghost" size="sm" onClick={() => fix()}>
                           <Sparkles size={13} />
                           AI Patch
                           <ArrowUpRight size={13} />

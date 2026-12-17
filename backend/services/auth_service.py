@@ -137,8 +137,8 @@ def register_user(
     clean_email = email.strip().lower()
     if not clean_email or "@" not in clean_email:
         raise ValueError("Please provide a valid email address.")
-    if len(password) < 6:
-        raise ValueError("Password must be at least 6 characters long.")
+    if len(password) < 10:
+        raise ValueError("Password must be at least 10 characters long.")
     clean_name = name.strip() or clean_email.split("@")[0]
 
     if provider == "credentials":
@@ -184,7 +184,7 @@ def register_user(
         email=clean_email,
         avatar_url=avatar_url,
         role=role,
-        access_token=token
+        access_token=""
     )
     return {"status": "ok", "user": profile, "token": token}
 
@@ -232,7 +232,7 @@ def login_with_credentials(email: str, password: str, provider: Optional[str] = 
         email=profile["email"],
         avatar_url=profile["avatar_url"],
         role=profile["role"],
-        access_token=token
+        access_token=""
     )
     return {"status": "ok", "user": profile, "token": token}
 
@@ -267,7 +267,7 @@ def get_saved_accounts() -> list[Dict[str, Any]]:
         return []
 
 
-def quick_switch_account(user_id: str) -> Dict[str, Any]:
+def quick_switch_account(user_id: str, password: str) -> Dict[str, Any]:
     """Switches active session to a previously saved account."""
     with _get_connection() as conn:
         cursor = conn.cursor()
@@ -275,6 +275,8 @@ def quick_switch_account(user_id: str) -> Dict[str, Any]:
         row = cursor.fetchone()
         if not row:
             raise ValueError("Account not found.")
+        if not row["password_hash"] or not verify_password(password, row["salt"], row["password_hash"]):
+            raise ValueError("Account password is required to switch to this account.")
 
         now = time.time()
         conn.execute("UPDATE users SET last_login = ? WHERE id = ?", (now, row["id"]))
@@ -305,7 +307,7 @@ def quick_switch_account(user_id: str) -> Dict[str, Any]:
         email=profile["email"],
         avatar_url=profile["avatar_url"],
         role=profile["role"],
-        access_token=token
+        access_token=""
     )
     return {"status": "ok", "user": profile, "token": token}
 
@@ -320,7 +322,7 @@ def validate_session_token(token: str) -> Optional[Dict[str, Any]]:
         with _get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
-                SELECT s.user_id, s.expires_at, u.name, u.initials, u.email, u.avatar_url, u.role, u.created_at, u.last_login
+                SELECT s.user_id, s.expires_at, u.name, u.initials, u.email, u.avatar_url, u.role, u.created_at, u.last_login, u.provider
                 FROM user_sessions s
                 JOIN users u ON s.user_id = u.id
                 WHERE s.token = ? AND s.expires_at > ?
@@ -329,8 +331,8 @@ def validate_session_token(token: str) -> Optional[Dict[str, Any]]:
             if row:
                 return {
                     "id": row["user_id"],
-                    "authenticated": True,
-                    "provider": "credentials",
+                    "authenticated": row["role"] != "GUEST",
+                    "provider": row["provider"] or "credentials",
                     "name": row["name"],
                     "initials": row["initials"],
                     "email": row["email"],
@@ -340,25 +342,33 @@ def validate_session_token(token: str) -> Optional[Dict[str, Any]]:
                     "created_at": row["created_at"],
                     "last_login": row["last_login"]
                 }
-            cursor.execute("SELECT * FROM user_profiles WHERE access_token = ?", (token,))
-            p_row = cursor.fetchone()
-            if p_row and p_row["authenticated"]:
-                return {
-                    "id": p_row["id"],
-                    "authenticated": True,
-                    "provider": p_row["provider"],
-                    "name": p_row["name"],
-                    "initials": p_row["initials"],
-                    "email": p_row["email"],
-                    "avatar_url": p_row["avatar_url"] or "",
-                    "role": p_row["role"],
-                    "token": token,
-                    "created_at": p_row["created_at"],
-                    "last_login": p_row["last_login"]
-                }
     except Exception as e:
         print(f"[!] Session validation error: {e}")
     return None
+
+
+def is_valid_local_session(token: str) -> bool:
+    """True only for a live session created by this local installation."""
+    if not token:
+        return False
+    with _get_connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM user_sessions WHERE token = ? AND expires_at > ?",
+            (token.strip(), time.time()),
+        ).fetchone()
+        return row is not None
+
+
+def get_local_session_role(token: str) -> Optional[str]:
+    """Returns the role attached to a live local session."""
+    if not token:
+        return None
+    with _get_connection() as conn:
+        row = conn.execute(
+            "SELECT u.role FROM user_sessions s JOIN users u ON s.user_id = u.id WHERE s.token = ? AND s.expires_at > ?",
+            (token.strip(), time.time()),
+        ).fetchone()
+        return row["role"] if row else None
 
 
 def invalidate_session_token(token: str) -> bool:
@@ -377,8 +387,8 @@ def create_guest_session() -> Dict[str, Any]:
     guest_profile = DEFAULT_PROFILE.copy()
     guest_profile["created_at"] = time.time()
     guest_profile["last_login"] = time.time()
+    token = secrets.token_hex(32)
     with _get_connection() as conn:
-        conn.execute("DELETE FROM user_profiles")
         conn.execute("""
             INSERT INTO user_profiles 
             (id, authenticated, provider, name, initials, email, avatar_url, role, access_token, created_at, last_login)
@@ -386,9 +396,14 @@ def create_guest_session() -> Dict[str, Any]:
         """, (
             guest_profile["id"], 0, "guest", guest_profile["name"],
             guest_profile["initials"], guest_profile["email"], "",
-            "GUEST", "", guest_profile["created_at"], guest_profile["last_login"]
+            "GUEST", token, guest_profile["created_at"], guest_profile["last_login"]
         ))
+        conn.execute("INSERT OR REPLACE INTO user_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                     (token, guest_profile["id"], time.time(), time.time() + 86400))
+        conn.execute("INSERT OR REPLACE INTO users (id, email, password_hash, salt, name, initials, role, avatar_url, created_at, last_login, provider) VALUES (?, ?, '', '', ?, ?, 'GUEST', '', ?, ?, 'guest')",
+                     (guest_profile["id"], f"{guest_profile['id']}@local.invalid", guest_profile["name"], guest_profile["initials"], guest_profile["created_at"], guest_profile["last_login"]))
         conn.commit()
+    guest_profile["token"] = token
     return guest_profile
 
 
@@ -431,12 +446,21 @@ def save_user_profile(
     initials = extract_initials(name)
     user_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{provider}:{email}"))
     now = time.time()
-    if not access_token:
-        access_token = secrets.token_hex(32)
+    session_token = secrets.token_hex(32)
 
     with _get_connection() as conn:
+        existing_user = conn.execute("SELECT id FROM users WHERE email = ? COLLATE NOCASE", (email,)).fetchone()
+        if existing_user:
+            user_id = existing_user["id"]
         conn.execute("""
-            INSERT OR REPLACE INTO user_profiles 
+            INSERT INTO users (id, email, password_hash, salt, name, initials, role, avatar_url, created_at, last_login, provider)
+            VALUES (?, ?, '', '', ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET email=excluded.email, name=excluded.name, initials=excluded.initials,
+              role=excluded.role, avatar_url=excluded.avatar_url, last_login=excluded.last_login,
+              provider=excluded.provider
+        """, (user_id, email, name, initials, role, avatar_url, now, now, provider))
+        conn.execute("""
+            INSERT INTO user_profiles 
             (id, authenticated, provider, name, initials, email, avatar_url, role, access_token, created_at, last_login)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
@@ -448,14 +472,14 @@ def save_user_profile(
             email,
             avatar_url,
             role,
-            access_token,
+            session_token,
             now,
             now
         ))
         conn.execute("""
-            INSERT OR REPLACE INTO user_sessions (token, user_id, created_at, expires_at)
+            INSERT INTO user_sessions (token, user_id, created_at, expires_at)
             VALUES (?, ?, ?, ?)
-        """, (access_token, user_id, now, now + (30 * 86400)))
+        """, (session_token, user_id, now, now + (30 * 86400)))
         conn.commit()
 
     return {
@@ -467,19 +491,14 @@ def save_user_profile(
         "email": email,
         "avatar_url": avatar_url,
         "role": role,
-        "token": access_token,
+        "token": session_token,
         "created_at": now,
         "last_login": now
     }
 
 
 def logout_user() -> Dict[str, Any]:
-    """Clears the authenticated user session from SQLite and reverts to guest mode."""
-    with _get_connection() as conn:
-        conn.execute("DELETE FROM user_profiles")
-        conn.execute("DELETE FROM user_sessions")
-        conn.commit()
-
+    """Returns the default profile; callers revoke only their current token."""
     return DEFAULT_PROFILE.copy()
 
 
@@ -499,7 +518,7 @@ def save_oauth_config(
     github_client_id: Optional[str] = None,
     github_client_secret: Optional[str] = None
 ) -> Dict[str, Any]:
-    """Saves OAuth credentials to runtime environment and persists to .env file."""
+    """Saves OAuth credentials to runtime environment and per-user app config."""
     updates: Dict[str, str] = {}
     if google_client_id is not None:
         updates["GOOGLE_CLIENT_ID"] = google_client_id.strip()
@@ -514,7 +533,9 @@ def save_oauth_config(
         os.environ[k] = v
 
     try:
-        env_path = Path(__file__).resolve().parent.parent.parent / ".env"
+        config_path = Path(os.getenv("APPDATA") or os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "Kestrel"
+        config_path.mkdir(parents=True, exist_ok=True)
+        env_path = config_path / "settings.env"
         lines = []
         if env_path.exists():
             with open(env_path, "r", encoding="utf-8") as f:
@@ -537,8 +558,10 @@ def save_oauth_config(
 
         with open(env_path, "w", encoding="utf-8") as f:
             f.writelines(lines)
+        if os.name != "nt":
+            os.chmod(env_path, 0o600)
     except Exception as e:
-        print(f"[!] Warning: Could not write OAuth credentials to .env file: {e}")
+        raise RuntimeError("Could not persist OAuth credentials in the user configuration directory.") from e
 
     return get_auth_config()
 
@@ -556,7 +579,7 @@ def generate_oauth_state(provider: str) -> str:
     for k in expired:
         _OAUTH_STATES.pop(k, None)
 
-    state = uuid.uuid4().hex
+    state = secrets.token_urlsafe(32)
     _OAUTH_STATES[state] = {
         "provider": provider,
         "created_at": now
@@ -640,6 +663,7 @@ async def exchange_github_code(code: str, host_base: str) -> Dict[str, Any]:
             },
             headers={"Accept": "application/json"}
         )
+        token_res.raise_for_status()
         token_data = token_res.json()
         access_token = token_data.get("access_token")
         if not access_token:
@@ -655,6 +679,7 @@ async def exchange_github_code(code: str, host_base: str) -> Dict[str, Any]:
                 "User-Agent": "SentinelCode-Studio"
             }
         )
+        user_res.raise_for_status()
         user_data = user_res.json()
 
         name = user_data.get("name") or user_data.get("login") or "GitHub Developer"
@@ -684,8 +709,8 @@ async def exchange_github_code(code: str, host_base: str) -> Dict[str, Any]:
             name=name,
             email=email,
             avatar_url=avatar_url,
-            role="SECURITY_LEAD",
-            access_token=access_token
+            role="DEVELOPER",
+            access_token=""
         )
         return profile
 
@@ -714,6 +739,7 @@ async def exchange_google_code(code: str, host_base: str) -> Dict[str, Any]:
             },
             headers={"Accept": "application/json"}
         )
+        token_res.raise_for_status()
         token_data = token_res.json()
         access_token = token_data.get("access_token")
         if not access_token:
@@ -728,6 +754,7 @@ async def exchange_google_code(code: str, host_base: str) -> Dict[str, Any]:
                 "Accept": "application/json"
             }
         )
+        user_res.raise_for_status()
         user_data = user_res.json()
 
         name = user_data.get("name") or "Google User"
@@ -740,8 +767,8 @@ async def exchange_google_code(code: str, host_base: str) -> Dict[str, Any]:
             name=name,
             email=email,
             avatar_url=avatar_url,
-            role="SYS_ADMIN",
-            access_token=access_token
+            role="DEVELOPER",
+            access_token=""
         )
         return profile
 

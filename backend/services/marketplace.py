@@ -6,6 +6,8 @@ import urllib.request
 import urllib.parse
 import json
 import logging
+import os
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -364,6 +366,11 @@ CURATED_EXTENSIONS: List[Dict[str, Any]] = [
 ]
 
 # Track user-installed marketplace extensions in memory
+_EXTENSION_STATE = Path(os.getenv("APPDATA") or os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "Kestrel" / "extensions.json"
+try:
+    _saved = json.loads(_EXTENSION_STATE.read_text(encoding="utf-8")) if _EXTENSION_STATE.exists() else {}
+except (OSError, json.JSONDecodeError):
+    _saved = {}
 INSTALLED_MARKETPLACE_EXTENSIONS: Dict[str, Dict[str, Any]] = {
     "ms-python.python": {
         "id": "ms-python.python",
@@ -384,6 +391,12 @@ INSTALLED_MARKETPLACE_EXTENSIONS: Dict[str, Dict[str, Any]] = {
         "installed": True
     }
 }
+INSTALLED_MARKETPLACE_EXTENSIONS.update(_saved if isinstance(_saved, dict) else {})
+
+
+def _persist_extensions():
+    _EXTENSION_STATE.parent.mkdir(parents=True, exist_ok=True)
+    _EXTENSION_STATE.write_text(json.dumps(INSTALLED_MARKETPLACE_EXTENSIONS, indent=2), encoding="utf-8")
 
 
 def search_marketplace(query: str = "", category: str = "", size: int = 30) -> List[Dict[str, Any]]:
@@ -418,7 +431,10 @@ def search_marketplace(query: str = "", category: str = "", size: int = 30) -> L
         )
 
         with urllib.request.urlopen(req, timeout=4.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            payload = resp.read(2 * 1024 * 1024 + 1)
+            if len(payload) > 2 * 1024 * 1024:
+                raise ValueError("Marketplace response exceeded the size limit")
+            data = json.loads(payload.decode("utf-8"))
             raw_extensions = data.get("extensions", [])
 
             results = []
@@ -492,6 +508,7 @@ def install_extension(ext_id: str, metadata: Optional[Dict[str, Any]] = None) ->
     info["name"] = info.get("name", ext_id)
     info["installed"] = True
     INSTALLED_MARKETPLACE_EXTENSIONS[ext_id] = info
+    _persist_extensions()
     return {"status": "installed", "id": ext_id, "message": f"Successfully installed {info['name']}."}
 
 
@@ -500,6 +517,7 @@ def uninstall_extension(ext_id: str) -> Dict[str, Any]:
     if ext_id in INSTALLED_MARKETPLACE_EXTENSIONS:
         name = INSTALLED_MARKETPLACE_EXTENSIONS[ext_id].get("name", ext_id)
         del INSTALLED_MARKETPLACE_EXTENSIONS[ext_id]
+        _persist_extensions()
         return {"status": "uninstalled", "id": ext_id, "message": f"Uninstalled {name}."}
     return {"status": "not_found", "id": ext_id, "message": f"Extension {ext_id} was not installed."}
 

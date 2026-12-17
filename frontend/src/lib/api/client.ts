@@ -3,10 +3,12 @@
  * Manages API_BASE URL discovery, authentication headers, error unpacking, and JSON requests.
  */
 
-export const API_BASE = 
-  typeof window !== 'undefined' && window.location.port === '8000'
-    ? window.location.origin
-    : 'http://127.0.0.1:8000';
+export const API_BASE = (() => {
+  if (typeof window === 'undefined') return 'http://127.0.0.1:8000';
+  const configured = (window as Window & { KESTREL_API_BASE?: string }).KESTREL_API_BASE;
+  if (configured) return configured.replace(/\/$/, '');
+  return window.location.port === '8000' ? window.location.origin : 'http://127.0.0.1:8000';
+})();
 
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${path}`;

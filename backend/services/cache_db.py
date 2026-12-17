@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 # Store cache inside user's local application data directory
-_CACHE_DIR = Path.home() / ".secstudio"
+_APP_DATA = os.getenv("APPDATA") or os.getenv("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+_CACHE_DIR = Path(_APP_DATA) / "Kestrel"
 _CACHE_DIR.mkdir(parents=True, exist_ok=True)
 _DB_PATH = _CACHE_DIR / "secstudio_cache.db"
+if os.name != "nt":
+    _CACHE_DIR.chmod(0o700)
 
 
 def _get_connection() -> sqlite3.Connection:
@@ -71,9 +74,9 @@ def init_db() -> None:
 init_db()
 
 
-def compute_ast_hash(code_snippet: str, cwe_id: str) -> str:
-    """Computes a deterministic hash for a normalized code snippet and vulnerability type."""
-    normalized = " ".join(code_snippet.split()) + "::" + cwe_id.strip().upper()
+def compute_ast_hash(code_snippet: str, cwe_id: str, source_code: str = "", language: str = "", filename: str = "") -> str:
+    """Computes a cache key scoped to the full input source and finding context."""
+    normalized = "::".join((" ".join(code_snippet.split()), cwe_id.strip().upper(), language.lower(), filename.lower(), source_code))
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
@@ -221,7 +224,8 @@ def get_audit_history(limit: int = 10) -> List[Dict[str, Any]]:
                     "total_findings": row["total_findings"],
                     "critical_count": row["critical_count"],
                     "high_count": row["high_count"],
-                    "health_score": row["health_score"]
+                    "health_score": row["health_score"],
+                    "summary": json.loads(row["summary_json"] or "{}")
                 })
     except Exception as e:
         print(f"[!] Audit history fetch error: {e}")

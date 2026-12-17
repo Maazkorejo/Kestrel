@@ -3,14 +3,14 @@ Kestrel AI - Internal Cyber Terminal Router.
 Executes security commands and real shell commands in the active workspace.
 """
 import asyncio
-import subprocess
+import shlex
 from fastapi import APIRouter
 
 from backend.models import TerminalRequest, TerminalResponse, ScanRequest
 from backend.analyzers.orchestrator import run_static_analysis
 from backend.services.threat_intel import search_threat_intel
 from backend.services.exploit_search import search_exploits
-from backend.services.workspace import get_active_workspace
+from backend.services.workspace import get_active_workspace, get_workspace_tree
 from backend.services.marketplace import (
     search_marketplace,
     install_extension,
@@ -18,6 +18,15 @@ from backend.services.marketplace import (
 )
 
 router = APIRouter(prefix="/terminal", tags=["Internal - Terminal"])
+
+
+def _flatten(nodes):
+    flattened = []
+    for node in nodes:
+        flattened.append(node)
+        if node.is_dir and node.children:
+            flattened.extend(_flatten(node.children))
+    return flattened
 
 
 @router.post("/exec", response_model=TerminalResponse)
@@ -49,23 +58,18 @@ Available commands:
         return TerminalResponse(output=help_text, exit_code=0)
 
     elif cmd in ("ls", "dir"):
-        out = "Workspace Directory:\n"
-        out += " - auth_service.py       (Python Flask - SQLi)\n"
-        out += " - cloud_backup.py       (Python Boto3 - Leaked Keys)\n"
-        out += " - network_ping.py       (Python Subprocess - RCE)\n"
-        out += " - Dockerfile            (Docker Container - Root)\n"
-        out += " - malware_hunter.yar    (YARA Malware Rule)\n"
-        out += " - siem_detection.yml    (Sigma SIEM Rule)\n"
-        out += " - ids_snort.rules       (Snort Network IDS Rule)\n"
+        tree = get_workspace_tree().tree
+        out = "Workspace Directory:\n" + "\n".join(f" {'[D]' if n.is_dir else '[F]'} {n.path}" for n in _flatten(tree))
         return TerminalResponse(output=out, exit_code=0)
 
     elif cmd == "status":
         out = "Kestrel System Telemetry:\n"
-        out += " [✓] Backend Engine:      FastAPI Async (Port 8000)\n"
-        out += " [✓] AI Reasoning Model:  nvidia/nemotron-3.5-lightning:free\n"
-        out += " [✓] Threat Intelligence: Tavily Search API (Active)\n"
-        out += " [✓] Cyber Linters:       YARA, Sigma, Snort, Bandit, TruffleHog\n"
-        out += " [✓] Security Policy:     Zero-Retention In-Memory Buffer\n"
+        from backend.main import health_check
+        health = await health_check()
+        out += " [✓] Backend Engine:      FastAPI\n"
+        out += f" [i] AI Model:            {health.model}\n"
+        out += f" [i] Threat Intelligence: {'Configured' if health.tavily_configured else 'Not configured'}\n"
+        out += " [i] Static analyzers:    Python AST, secrets, Docker/YARA/Sigma/Snort rules\n"
         return TerminalResponse(output=out, exit_code=0)
 
     elif cmd in ("scan", "bandit", "yara", "snort", "sigma"):
@@ -81,7 +85,7 @@ Available commands:
         elif filename.endswith(".dockerfile") or "dockerfile" in filename.lower():
             lang = "dockerfile"
 
-        scan_res = run_static_analysis(ScanRequest(filename=filename, language=lang, code=code_to_scan))
+        scan_res = await asyncio.to_thread(run_static_analysis, ScanRequest(filename=filename, language=lang, code=code_to_scan))
         out = f"=== SecStudio Security Audit: {filename} ===\n"
         out += f"Total Findings: {scan_res.total_findings}\n"
         for f in scan_res.findings:
@@ -152,43 +156,23 @@ Available commands:
 
     elif cmd == "cat":
         fname = args[0] if args else req.active_filename
-        out = f"--- {fname} ---\n{req.active_code[:600]}...\n"
+        if not args:
+            content = req.active_code or ""
+        else:
+            try:
+                from backend.services.workspace import read_workspace_file
+                content = await asyncio.to_thread(read_workspace_file, fname)
+                content = content[0]
+            except Exception:
+                return TerminalResponse(output="Unable to read that workspace file.\n", exit_code=1)
+        out = f"--- {fname} ---\n{content[:600]}{'...' if len(content) > 600 else ''}\n"
         return TerminalResponse(output=out, exit_code=0)
 
     elif cmd == "clear":
         return TerminalResponse(output="__CLEAR__", exit_code=0)
 
     else:
-        # Safeguard: Restrict arbitrary host execution to safe developer utilities
-        SAFE_COMMANDS = {"git", "npm", "python", "node", "pip", "pytest", "echo", "pwd", "whoami"}
-        if cmd not in SAFE_COMMANDS:
-            return TerminalResponse(
-                output=f"kestrel: command not found: {cmd}\nType 'help' for available security commands.\n",
-                exit_code=127
-            )
-
-        # Execute safe developer utility inside the active workspace directory
-        try:
-            active_dir = str(get_active_workspace())
-            proc = await asyncio.to_thread(
-                subprocess.run,
-                cmd_raw,
-                shell=True,
-                cwd=active_dir,
-                capture_output=True,
-                text=True,
-                timeout=15
-            )
-            out = proc.stdout
-            if proc.stderr:
-                out += ("\n" if out else "") + proc.stderr
-            if not out.strip():
-                out = f"[Process completed with exit code {proc.returncode}]\n"
-            return TerminalResponse(output=out, exit_code=proc.returncode)
-        except subprocess.TimeoutExpired:
-            return TerminalResponse(output="Error: Command timed out after 15 seconds.\n", exit_code=124)
-        except Exception as e:
-            return TerminalResponse(
-                output=f"secstudio: execution error: {e}\nType 'help' for available security commands.\n",
-                exit_code=127
-            )
+        return TerminalResponse(
+            output="Arbitrary system commands are disabled in Kestrel. Use the workspace actions or run commands in a separately opened trusted terminal.\n",
+            exit_code=126,
+        )

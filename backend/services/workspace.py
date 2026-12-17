@@ -61,6 +61,13 @@ def set_active_workspace(folder_path: str) -> Path:
         raise FileNotFoundError(f"Directory does not exist: {folder_path}")
     if not target.is_dir():
         raise NotADirectoryError(f"Path is not a directory: {folder_path}")
+    if os.name == "nt" and hasattr(os, "getuid") is False:
+        try:
+            import ctypes
+            if ctypes.windll.shell32.IsUserAnAdmin():
+                raise PermissionError("Administrator mode is not supported for workspace access.")
+        except AttributeError:
+            pass
     _current_workspace = target
     return _current_workspace
 
@@ -98,6 +105,9 @@ def build_tree(current_dir: Path, workspace_root: Path, current_depth: int = 0, 
 
     for entry in entries:
         if _is_excluded(entry):
+            continue
+        # Never follow links from a workspace into unrelated filesystem locations.
+        if entry.is_symlink():
             continue
 
         rel_path = str(entry.relative_to(workspace_root)).replace("\\", "/")
@@ -143,13 +153,13 @@ def safe_resolve_path(rel_path: str) -> Path:
     Resolves a path against the active workspace root or existing absolute file.
     Protects against directory traversal attacks.
     """
-    p = Path(rel_path)
-    if p.is_absolute() and p.exists() and p.is_file():
-        return p.resolve()
-
     root = get_active_workspace().resolve()
-    # Normalize path
-    clean_rel = rel_path.lstrip("/\\")
+    p = Path(rel_path)
+    if p.is_absolute():
+        raise PermissionError("Absolute paths are not allowed; use a workspace relative path.")
+    if ".." in p.parts:
+        raise PermissionError("Parent-directory traversal is not allowed.")
+    clean_rel = str(p)
     resolved = (root / clean_rel).resolve()
 
     # Guard against escaping workspace root

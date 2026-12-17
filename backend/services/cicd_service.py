@@ -41,9 +41,8 @@ jobs:
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
-      - name: Execute Kestrel AST Security Scanner
-        run: |
-          python tests/run_tests.py
+      - name: Run Kestrel tests
+        run: python -m pytest
 
       - name: Upload Security Findings (SARIF 2.1.0)
         uses: github/codeql-action/upload-sarif@v3
@@ -62,8 +61,8 @@ kestrel_sast:
   stage: security-audit
   image: python:3.11-slim
   script:
-    - pip install -r requirements.txt || true
-    - python tests/run_tests.py
+    - pip install -r requirements.txt
+    - python -m pytest
   artifacts:
     reports:
       sast: kestrel-security-audit.sarif

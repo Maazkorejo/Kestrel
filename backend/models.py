@@ -28,12 +28,13 @@ class Finding(BaseModel):
     scanner: str = Field(..., description="Scanner name (e.g. bandit, secrets, ast)")
     architectural_role: Optional[str] = Field("SINK", description="AST architectural role: SINK, VALIDATION_GAP, SOURCE, TRIGGER_POINT")
     enclosing_function: Optional[str] = Field(None, description="Enclosing function or method name")
+    file: Optional[str] = Field(None, description="Workspace relative file path, when available")
 
 
 class ScanRequest(BaseModel):
     filename: str = Field("sample.py", description="Name of the file being scanned")
     language: str = Field("python", description="Programming language (python, dockerfile, yaml, etc.)")
-    code: str = Field(..., description="Source code text to be audited")
+    code: str = Field(..., max_length=500 * 1024, description="Source code text to be audited")
     enabled_extensions: Optional[List[str]] = Field(None, description="List of active cybersecurity extension IDs")
 
 
@@ -173,6 +174,9 @@ class WorkspaceScanResponse(BaseModel):
     dependency_vulnerabilities: List[DependencyVulnerability] = Field(default_factory=list)
     top_cwe_distribution: Dict[str, int] = Field(default_factory=dict)
     scan_duration_ms: float = 0.0
+    truncated: bool = False
+    coverage_notes: List[str] = Field(default_factory=list)
+    skipped_large_files: int = 0
 
 
 class SarifExportRequest(BaseModel):
@@ -213,7 +217,7 @@ class AttackScenario(BaseModel):
 
 
 class SimulatorRunRequest(BaseModel):
-    code: str = Field(..., description="Target code to be dynamically evaluated")
+    code: str = Field(..., max_length=500 * 1024, description="Target code to be dynamically evaluated")
     filename: Optional[str] = Field("inference.py", description="Target file name")
     scenario_id: str = Field("cwe-78-command-injection", description="Selected attack scenario ID")
     custom_vector: Optional[str] = Field(None, description="Custom developer payload input")
@@ -225,7 +229,7 @@ class SimulatorRunResponse(BaseModel):
     scenario_id: str
     scenario_name: str
     cwe: str
-    verdict: str = Field(..., description="'VULNERABLE' or 'DEFENDED'")
+    verdict: str = Field(..., description="'VULNERABLE', 'DEFENDED', or 'UNAVAILABLE'")
     isolated: bool = True
     isolation_engine: str
     target_function: str
@@ -240,8 +244,8 @@ class SimulatorRunResponse(BaseModel):
 # ==================== AUTHENTICATION MODELS ====================
 
 class RegisterRequest(BaseModel):
-    email: str = Field(..., description="User email address")
-    password: str = Field(..., description="Plaintext password (minimum 6 characters)")
+    email: str = Field(..., max_length=254, description="User email address")
+    password: str = Field(..., min_length=10, max_length=256, description="Plaintext password")
     name: Optional[str] = Field("", description="Full name or developer handle")
     role: Optional[str] = Field("DEVSECOPS", description="Security role")
     provider: Optional[str] = Field("credentials", description="Authentication provider (credentials, google, github)")

@@ -29,6 +29,12 @@ export async function openWorkspaceFolder(folder_path: string): Promise<BackendW
   });
 }
 
+export async function openFileWorkspace(path: string): Promise<BackendWorkspaceTreeResponse> {
+  return request<BackendWorkspaceTreeResponse>('/api/workspace/open-file-workspace', {
+    method: 'POST', body: JSON.stringify({ path }),
+  });
+}
+
 export async function getSystemDirectories(): Promise<{
   home: string;
   desktop: string;

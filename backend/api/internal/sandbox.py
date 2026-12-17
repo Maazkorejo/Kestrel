@@ -27,8 +27,8 @@ async def sandbox_status_endpoint():
     docker_active = is_docker_available()
     return {
         "docker_available": docker_active,
-        "engine": "Docker Container (Debian Slim)" if docker_active else "Process Isolation Sandbox",
-        "description": "Disposable container sandbox with zero-network isolation" if docker_active else "Quarantined local subprocess sandbox with 3s timeout limit"
+        "engine": "Docker Container (Debian Slim)" if docker_active else "Unavailable",
+        "description": "Disposable container sandbox with zero-network isolation" if docker_active else "Docker is required; submitted code will not execute."
     }
 
 

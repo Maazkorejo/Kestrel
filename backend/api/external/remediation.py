@@ -23,14 +23,14 @@ router = APIRouter(tags=["External - Remediation"])
 @router.post("/remediate", response_model=RemediationResult)
 async def remediate_vulnerability(request: RemediateRequest):
     """Generates defensive explanation and unified git diff patch via Nemotron."""
-    return generate_remediation(request)
+    return await asyncio.to_thread(generate_remediation, request)
 
 
 @router.post("/scan/full")
 async def scan_full(request: ScanRequest) -> Dict[str, Any]:
     """Orchestrates static scan, Tavily threat intelligence, and Nemotron patch generation."""
     # 1. Deterministic AST / Regex scan
-    scan_result = run_static_analysis(request)
+    scan_result = await asyncio.to_thread(run_static_analysis, request)
 
     threat_map = {}
     remediation_map = {}
@@ -75,7 +75,7 @@ async def scan_stream(request: ScanRequest):
     """
     async def event_generator() -> AsyncGenerator[str, None]:
         # Step 1: Deterministic scan
-        scan_result = run_static_analysis(request)
+        scan_result = await asyncio.to_thread(run_static_analysis, request)
         yield f"event: scan_complete\ndata: {json.dumps(scan_result.model_dump())}\n\n"
         await asyncio.sleep(0.1)
 

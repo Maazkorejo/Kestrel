@@ -58,21 +58,21 @@ export async function registerUser(payload: {
   return res;
 }
 
-export async function continueAsGuest(): Promise<{ status: string; user: any }> {
-  const res = await request<{ status: string; user: any }>('/api/auth/guest', {
+export async function continueAsGuest(): Promise<{ status: string; user: any; token?: string }> {
+  const res = await request<{ status: string; user: any; token?: string }>('/api/auth/guest', {
     method: 'POST',
   });
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem('secstudio.auth_token');
+    if (res.token) localStorage.setItem('secstudio.auth_token', res.token);
     localStorage.setItem('secstudio.guest_mode', 'true');
   }
   return res;
 }
 
-export async function logoutUser(): Promise<{ status: string; user: any }> {
-  const res = await request<{ status: string; user: any }>('/api/auth/logout', { method: 'POST' });
+export async function logoutUser(): Promise<{ status: string; user: any; token?: string }> {
+  const res = await request<{ status: string; user: any; token?: string }>('/api/auth/logout', { method: 'POST' });
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem('secstudio.auth_token');
+    if (res.token) localStorage.setItem('secstudio.auth_token', res.token);
     localStorage.removeItem('secstudio.guest_mode');
   }
   return res;
@@ -91,10 +91,10 @@ export async function getSavedAccounts(): Promise<{ accounts: Array<{
   return request('/api/auth/saved-accounts');
 }
 
-export async function switchAccount(userId: string): Promise<{ status: string; user: any; token: string }> {
+export async function switchAccount(userId: string, password: string): Promise<{ status: string; user: any; token: string }> {
   const res = await request<{ status: string; user: any; token: string }>('/api/auth/switch-account', {
     method: 'POST',
-    body: JSON.stringify({ user_id: userId }),
+    body: JSON.stringify({ user_id: userId, password }),
   });
   if (res.token && typeof localStorage !== 'undefined') {
     localStorage.setItem('secstudio.auth_token', res.token);

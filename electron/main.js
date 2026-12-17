@@ -240,6 +240,13 @@ function createWindow() {
         }
     });
 
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+        if (url.startsWith('https://accounts.google.com/') || url.startsWith('https://github.com/')) {
+            return { action: 'allow' };
+        }
+        return { action: 'deny' };
+    });
+
     Menu.setApplicationMenu(null);
     mainWindow.setMenu(null);
 
@@ -282,7 +289,11 @@ ipcMain.handle('dialog:openFile', async () => {
     if (canceled || filePaths.length === 0) {
         return null;
     }
-    return filePaths[0];
+    const selectedPath = filePaths[0];
+    const parentDir = path.dirname(selectedPath);
+    const child = mainWindow.webContents;
+    child.send('workspace:opened', parentDir);
+    return selectedPath;
 });
 
 function probeServiceOnce(url, callback) {
