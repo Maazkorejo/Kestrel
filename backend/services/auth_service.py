@@ -393,6 +393,16 @@ def create_guest_session() -> Dict[str, Any]:
             INSERT INTO user_profiles 
             (id, authenticated, provider, name, initials, email, avatar_url, role, access_token, created_at, last_login)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              authenticated=excluded.authenticated,
+              provider=excluded.provider,
+              name=excluded.name,
+              initials=excluded.initials,
+              email=excluded.email,
+              avatar_url=excluded.avatar_url,
+              role=excluded.role,
+              access_token=excluded.access_token,
+              last_login=excluded.last_login
         """, (
             guest_profile["id"], 0, "guest", guest_profile["name"],
             guest_profile["initials"], guest_profile["email"], "",
@@ -463,6 +473,16 @@ def save_user_profile(
             INSERT INTO user_profiles 
             (id, authenticated, provider, name, initials, email, avatar_url, role, access_token, created_at, last_login)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              authenticated=excluded.authenticated,
+              provider=excluded.provider,
+              name=excluded.name,
+              initials=excluded.initials,
+              email=excluded.email,
+              avatar_url=excluded.avatar_url,
+              role=excluded.role,
+              access_token=excluded.access_token,
+              last_login=excluded.last_login
         """, (
             user_id,
             1,
