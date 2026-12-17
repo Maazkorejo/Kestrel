@@ -1,20 +1,15 @@
 """
 Test AST Architectural Roles and Exploit-DB Terminal Command.
 """
-import urllib.request
-import json
+from tests.test_kestrel_core import client
 
 def test_features():
     # 1. Test terminal edb command
-    req = urllib.request.Request(
-        "http://127.0.0.1:8000/api/terminal/exec",
-        data=json.dumps({"command": "edb log4j"}).encode("utf-8"),
-        headers={"Content-Type": "application/json"}
-    )
-    with urllib.request.urlopen(req) as res:
-        data = json.loads(res.read().decode())
-        print("EDB Terminal Output:")
-        print(data["output"])
+    res = client.post("/api/terminal/exec", json={"command": "edb log4j"})
+    assert res.status_code == 200
+    data = res.json()
+    print("EDB Terminal Output:")
+    print(data["output"])
 
     # 2. Test AST static scan for architectural roles
     sample_code = """import sqlite3
