@@ -24,7 +24,7 @@ def _init_test_auth():
     password = "CiTestPassword123!"
     res = client.post("/api/auth/register", json={"name": "CI Test", "email": email, "password": password})
     if res.status_code != 200:
-        res = client.post("/api/auth/login", json={"email": email, "password": password})
+        res = client.post("/api/auth/login-credentials", json={"email": email, "password": password})
     if res.status_code == 200:
         token = res.json().get("token")
         if token:
